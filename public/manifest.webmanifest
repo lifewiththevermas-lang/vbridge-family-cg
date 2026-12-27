@@ -1,7 +1,7 @@
 {
-  "name": "VBridge — Real-Time Voice Bridge",
-  "short_name": "VBridge",
-  "description": "Real-Time Voice Bridge — hands-free EN ↔ ES-MX interpretation with smart accent detection and zero-setup cloud AI.",
+  "name": "VBridge Family — Real-Time Family Voice Bridge",
+  "short_name": "VBridge Family",
+  "description": "Calm, zero-friction real-time family voice translator for Australian English (en-AU) ↔ Hindi & Chhattisgarhi (hi-IN / CG).",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0F172A",
@@ -9,19 +9,19 @@
   "orientation": "portrait-primary",
   "icons": [
     {
-      "src": "/icon-192.png?v=37",
+      "src": "/icon-192.png?v=38",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icon-512.png?v=37",
+      "src": "/icon-512.png?v=38",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icon-maskable-512.png?v=37",
+      "src": "/icon-maskable-512.png?v=38",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"

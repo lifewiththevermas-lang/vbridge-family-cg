@@ -3,27 +3,24 @@ import {
   Check,
   Copy,
   Download,
+  Heart,
   MessageSquare,
   MoreVertical,
+  Phone,
   Share,
   ShieldAlert,
-  Sliders,
   Smartphone,
   Sparkles,
-  Users,
   X,
 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import type { AuthUser } from '../services/authService';
 
-const GUIDE_SEEN_PREFIX = 'vbridge_guide_seen_';
-const LIVE_APP_URL = 'https://vbridge-omega.vercel.app';
+const GUIDE_SEEN_PREFIX = 'vbridge_family_guide_seen_';
 
 export function shouldShowOnboardingGuide(user: AuthUser | null): boolean {
   if (!user) return false;
-  // Guest users always see the guide on every Guest entry (1-tap dismiss)
   if (user.role === 'guest') return true;
-  // Registered / signed-in users see it ONCE per user.id
   try {
     return window.localStorage.getItem(`${GUIDE_SEEN_PREFIX}${user.id}`) !== 'true';
   } catch {
@@ -49,41 +46,13 @@ interface OnboardingGuideModalProps {
   onOpenReportIssue?: () => void;
 }
 
-const SHAREABLE_GUIDE_EN = [
-  'VBridge — Real-Time Voice Bridge (EN ↔ Mexican Spanish)',
-  `Open: ${LIVE_APP_URL}`,
-  '',
-  'QUICK START:',
-  '• 1:1 Mode: Tap Speak (Auto-Detect EN ↔ es-MX), or lock EN/ES in noisy places. Switch between Chat, Quick (Market & Errands), and Phone (call helper).',
-  '• Voice & Tone: Switch Tú / Usted / Direct, match Auto / M / F voice, set 0.85×–1.15× speed, or Flip 180° to show the screen.',
-  '• Group & Party: Group gives live multi-speaker & lecture captions; Party translates live music lyrics.',
-  '',
-  'INSTALL ON YOUR PHONE:',
-  '• iPhone / iPad (Safari): Open vbridge-omega.vercel.app → tap Share (↑) → Add to Home Screen → Add.',
-  '• Android (Chrome): Open vbridge-omega.vercel.app → tap ⋮ (Menu) → Install app (or Add to Home screen) → Install.',
-].join('\n');
+function getLiveUrl(): string {
+  if (typeof window !== 'undefined' && window.location.origin) {
+    return window.location.origin;
+  }
+  return 'https://vbridge-family.vercel.app';
+}
 
-const SHAREABLE_GUIDE_ES = [
-  'VBridge — Puente de Voz en Tiempo Real (EN ↔ Español MX)',
-  `Abrir: ${LIVE_APP_URL}`,
-  '',
-  'INICIO RÁPIDO:',
-  '• Modo 1:1: Toca Hablar (Auto EN ↔ es-MX) o fija EN/ES en lugares ruidosos. Cambia entre Chat, Rápido (Mercado) y Teléfono (llamadas).',
-  '• Voz y tono: Usa Tú / Usted / Directo, voz Auto / H / M, velocidad 0.85×–1.15× o Voltear 180°.',
-  '• Grupo y Fiesta: Grupo traduce mesas y clases en vivo; Fiesta traduce letras de música.',
-  '',
-  'INSTALAR EN TU TELÉFONO:',
-  '• iPhone / iPad (Safari): Abre vbridge-omega.vercel.app → toca Compartir (↑) → Agregar a inicio → Agregar.',
-  '• Android (Chrome): Abre vbridge-omega.vercel.app → toca ⋮ (Menú) → Instalar app (o Agregar a pantalla principal) → Instalar.',
-].join('\n');
-
-/**
- * Mobile-Friendly User Guide & Phone Install Manual:
- * - Registered users: auto-shows ONCE (persisted via vbridge_guide_seen_${user.id})
- * - Guest users: auto-shows on every Guest entry with 1-tap "Got It • Start Translating"
- * - Reopenable anytime via the `?` Help icon in the top header
- * - 2 clean tabs: Quick Start | Install App (with 1-tap Copy Shareable Guide)
- */
 export const OnboardingGuideModal: React.FC<OnboardingGuideModalProps> = ({
   open,
   onClose,
@@ -91,7 +60,7 @@ export const OnboardingGuideModal: React.FC<OnboardingGuideModalProps> = ({
   onOpenReportIssue,
 }) => {
   const { lang } = useLanguage();
-  const isEs = lang === 'es';
+  const isHi = lang === 'hi';
   const [activeTab, setActiveTab] = useState<GuideTab>(initialTab);
   const [copiedGuide, setCopiedGuide] = useState(false);
 
@@ -104,17 +73,43 @@ export const OnboardingGuideModal: React.FC<OnboardingGuideModalProps> = ({
 
   if (!open) return null;
 
+  const liveUrl = getLiveUrl();
+
+  const shareableGuide = isHi
+    ? [
+        'VBridge Family — परिवार आवाज़ अनुवादक (EN-AU ↔ हिंदी / CG)',
+        `खोलें: ${liveUrl}`,
+        '',
+        'त्वरित शुरुआत:',
+        '• 1:1 बातचीत: बड़ा बोलें बटन दबाएँ और हिंदी, छत्तीसगढ़ी या अंग्रेज़ी में आराम से बोलें।',
+        '• फ़ोन और व्हाट्सएप वॉइस नोट: स्पीकरफ़ोन कॉल के लिए ईको गार्ड तैयार है, और क्लिप बटन से व्हाट्सएप वॉइस नोट का अनुवाद करें।',
+        '',
+        'फ़ोन पर इंस्टॉल करें:',
+        `• iPhone / iPad (Safari): ${liveUrl} खोलें → Share (↑) → Add to Home Screen → Add।`,
+        `• Android (Chrome): ${liveUrl} खोलें → मेनू (⋮) → Install app → Install।`,
+      ].join('\n')
+    : [
+        'VBridge Family — Real-Time Family Voice Bridge (EN-AU ↔ Hindi / Chhattisgarhi)',
+        `Open: ${liveUrl}`,
+        '',
+        'QUICK START:',
+        '• 1:1 Chat: Tap the big Speak button and talk naturally in Australian English, Hindi, or Chhattisgarhi.',
+        '• Phone & WhatsApp Voice Notes: Speakerphone-safe Echo Guard for calls, plus tap the paperclip to translate WhatsApp voice notes.',
+        '',
+        'INSTALL ON YOUR PHONE:',
+        `• iPhone / iPad (Safari): Open ${liveUrl} → tap Share (↑) → Add to Home Screen → Add.`,
+        `• Android (Chrome): Open ${liveUrl} → tap Menu (⋮) → Install app → Install.`,
+      ].join('\n');
+
   const handleCopyShareableGuide = async () => {
-    const text = isEs ? SHAREABLE_GUIDE_ES : SHAREABLE_GUIDE_EN;
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(shareableGuide);
       setCopiedGuide(true);
       setTimeout(() => setCopiedGuide(false), 2200);
     } catch {
-      // Fallback copy via temporary textarea for older mobile browsers
       try {
         const ta = document.createElement('textarea');
-        ta.value = text;
+        ta.value = shareableGuide;
         ta.style.position = 'fixed';
         ta.style.opacity = '0';
         document.body.appendChild(ta);
@@ -133,32 +128,36 @@ export const OnboardingGuideModal: React.FC<OnboardingGuideModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={isEs ? 'Guía de uso e instalación de VBridge' : 'VBridge User Guide & Install Manual'}
+      aria-label={isHi ? 'VBridge Family उपयोग गाइड' : 'VBridge Family User Guide'}
       className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="vb-card w-full sm:max-w-md max-h-[90dvh] flex flex-col rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 gap-3.5 shadow-2xl border border-slate-600/80 overflow-hidden">
+      <div
+        className={`vb-card w-full sm:max-w-md max-h-[90dvh] flex flex-col rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 gap-3.5 shadow-2xl border border-slate-600/80 overflow-hidden ${
+          isHi ? 'font-devanagari' : ''
+        }`}
+      >
         {/* Header */}
         <div className="flex items-start justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-teal-500/20 to-indigo-500/25 border border-teal-400/40 flex items-center justify-center text-teal-300 shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-teal-500/20 to-amber-500/25 border border-teal-400/40 flex items-center justify-center text-teal-300 shrink-0">
               <Sparkles className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-base font-extrabold leading-tight truncate">
-                {isEs ? 'Guía de VBridge' : 'VBridge User Guide'}
+              <h2 className="text-base font-extrabold leading-relaxed truncate">
+                {isHi ? 'VBridge Family गाइड' : 'VBridge Family Guide'}
               </h2>
               <p className="text-[11px] vb-text-muted truncate">
-                {isEs ? 'Inicio rápido e instalación en tu teléfono' : 'Quick start & phone install manual'}
+                {isHi ? 'EN-AU ↔ हिंदी / छत्तीसगढ़ी' : 'Quick start & phone install manual'}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label={isEs ? 'Cerrar guía' : 'Close guide'}
+            aria-label={isHi ? 'गाइड बंद करें' : 'Close guide'}
             className="h-9 w-9 rounded-xl vb-subtle inline-flex items-center justify-center shrink-0 cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -168,7 +167,7 @@ export const OnboardingGuideModal: React.FC<OnboardingGuideModalProps> = ({
         {/* 2 Clean Tabs: Quick Start | Install App */}
         <div
           role="tablist"
-          aria-label={isEs ? 'Secciones de la guía' : 'Guide sections'}
+          aria-label={isHi ? 'गाइड अनुभाग' : 'Guide sections'}
           className="grid grid-cols-2 gap-1 p-1 rounded-xl vb-subtle shrink-0"
         >
           <button
@@ -183,7 +182,7 @@ export const OnboardingGuideModal: React.FC<OnboardingGuideModalProps> = ({
             }`}
           >
             <Sparkles className="w-3.5 h-3.5 shrink-0" />
-            <span>{isEs ? 'Inicio rápido' : 'Quick Start'}</span>
+            <span>{isHi ? 'त्वरित शुरुआत' : 'Quick Start'}</span>
           </button>
           <button
             type="button"
@@ -197,7 +196,7 @@ export const OnboardingGuideModal: React.FC<OnboardingGuideModalProps> = ({
             }`}
           >
             <Download className="w-3.5 h-3.5 shrink-0" />
-            <span>{isEs ? 'Instalar app' : 'Install App'}</span>
+            <span>{isHi ? 'ऐप इंस्टॉल करें' : 'Install App'}</span>
           </button>
         </div>
 
@@ -205,182 +204,123 @@ export const OnboardingGuideModal: React.FC<OnboardingGuideModalProps> = ({
         <div className="flex-1 min-h-0 overflow-y-auto space-y-2.5 pr-0.5">
           {activeTab === 'quick_start' ? (
             <>
-              {/* 1:1 Mode */}
               <div className="rounded-2xl vb-subtle border border-teal-500/25 p-3 flex items-start gap-3">
                 <div className="w-8 h-8 rounded-xl bg-teal-500/15 text-teal-300 inline-flex items-center justify-center shrink-0 mt-0.5">
                   <MessageSquare className="w-4 h-4" />
                 </div>
                 <div className="min-w-0 space-y-0.5">
-                  <h3 className="text-xs sm:text-sm font-extrabold text-teal-300">
-                    {isEs ? 'Modo 1:1 (Auto-Detección)' : '1:1 Mode (Auto-Detect Mic)'}
+                  <h3 className="text-xs sm:text-sm font-extrabold text-teal-300 leading-relaxed">
+                    {isHi ? '1:1 बातचीत — बस दबाएँ और बोलें' : '1:1 Chat — Big Tap-to-Talk'}
                   </h3>
                   <p className="text-xs vb-text-secondary leading-relaxed">
-                    {isEs ? (
-                      <>
-                        Un solo botón <strong>Auto (EN ↔ es-MX)</strong> con selector{' '}
-                        <strong>Auto | EN | ES</strong> para lugares ruidosos. Cambia entre{' '}
-                        <strong>Chat</strong> (pláticas completas), <strong>Rápido</strong>{' '}
-                        (tarjetas de mercado) y <strong>Teléfono</strong> (ayuda en llamadas).
-                      </>
-                    ) : (
-                      <>
-                        Single <strong>Auto-Detect (EN ↔ es-MX)</strong> mic with an{' '}
-                        <strong>Auto | EN | ES</strong> override pill for noisy places. Switch
-                        between <strong>Chat</strong> (full talks), <strong>Quick</strong> (big
-                        Market &amp; Errands cards), and <strong>Phone</strong> (call helper).
-                      </>
-                    )}
+                    {isHi
+                      ? 'बड़ा बोलें बटन दबाएँ और ऑस्ट्रेलियाई अंग्रेज़ी (EN-AU), हिंदी या छत्तीसगढ़ी में आराम से बोलें। ऐप अपने आप भाषा पहचानता है।'
+                      : 'Tap the big Speak button and talk naturally in Australian English (en-AU), Hindi, or Chhattisgarhi. Auto-detect handles both sides effortlessly.'}
                   </p>
                 </div>
               </div>
 
-              {/* Cultural & Voice Controls */}
               <div className="rounded-2xl vb-subtle border border-amber-500/25 p-3 flex items-start gap-3">
                 <div className="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-300 inline-flex items-center justify-center shrink-0 mt-0.5">
-                  <Sliders className="w-4 h-4" />
+                  <Heart className="w-4 h-4" />
                 </div>
                 <div className="min-w-0 space-y-0.5">
-                  <h3 className="text-xs sm:text-sm font-extrabold text-amber-300">
-                    {isEs ? 'Controles culturales y de voz' : 'Cultural & Voice Controls'}
+                  <h3 className="text-xs sm:text-sm font-extrabold text-amber-300 leading-relaxed">
+                    {isHi ? 'अपनापन और सम्मान हमेशा चालू' : 'Warm Family Tone Always On'}
                   </h3>
                   <p className="text-xs vb-text-secondary leading-relaxed">
-                    {isEs ? (
-                      <>
-                        Tono <strong>Tú | Usted | Directo</strong>, coincidencia de voz{' '}
-                        <strong>Auto | H | M</strong>, velocidad{' '}
-                        <strong>0.85× | 1.0× | 1.15×</strong>, además de{' '}
-                        <strong>Voltear 180°</strong>, <strong>Repetir</strong> y{' '}
-                        <strong>Copiar</strong>.
-                      </>
-                    ) : (
-                      <>
-                        <strong>Tú | Usted | Direct</strong> tone toggle,{' '}
-                        <strong>Auto | M | F</strong> voice matching,{' '}
-                        <strong>0.85× | 1.0× | 1.15×</strong> playback speed, plus{' '}
-                        <strong>Flip 180°</strong>, <strong>Replay</strong>, and{' '}
-                        <strong>Copy</strong>.
-                      </>
-                    )}
+                    {isHi
+                      ? 'दादा-दादी व नाना-नानी के लिए सम्मानजनक और बच्चों के लिए सरल, प्यारी भाषा। हिंदी और छत्तीसगढ़ी के शब्द (नोनी, मया, बने, सुग्घर) सहजता से समझता है।'
+                      : 'Respectful for grandparents and simple, loving for grandkids. Naturally understands Aussie slang and spoken Hindi blended with Chhattisgarhi.'}
                   </p>
                 </div>
               </div>
 
-              {/* Group & Party Modes */}
               <div className="rounded-2xl vb-subtle border border-indigo-500/25 p-3 flex items-start gap-3">
                 <div className="w-8 h-8 rounded-xl bg-indigo-500/15 text-indigo-300 inline-flex items-center justify-center shrink-0 mt-0.5">
-                  <Users className="w-4 h-4" />
+                  <Phone className="w-4 h-4" />
                 </div>
                 <div className="min-w-0 space-y-0.5">
-                  <h3 className="text-xs sm:text-sm font-extrabold text-indigo-300">
-                    {isEs ? 'Modos Grupo y Fiesta' : 'Group & Party Modes'}
+                  <h3 className="text-xs sm:text-sm font-extrabold text-indigo-300 leading-relaxed">
+                    {isHi ? 'फ़ोन कॉल व व्हाट्सएप वॉइस नोट' : 'Phone Calls & WhatsApp Voice Notes'}
                   </h3>
                   <p className="text-xs vb-text-secondary leading-relaxed">
-                    {isEs ? (
-                      <>
-                        <strong>Grupo</strong> ofrece subtítulos en vivo para mesas, juntas y
-                        clases; <strong>Fiesta</strong> traduce letras de música en tiempo real.
-                      </>
-                    ) : (
-                      <>
-                        <strong>Group</strong> delivers hands-free multi-speaker &amp; lecture
-                        captions; <strong>Party</strong> translates live music &amp; club lyrics.
-                      </>
-                    )}
+                    {isHi
+                      ? 'ईको गार्ड स्पीकरफ़ोन कॉल को साफ़ रखता है। किसी भी व्हाट्सएप वॉइस नोट का अनुवाद करने के लिए पेपरक्लिप (📎) बटन दबाएँ।'
+                      : 'Echo Guard keeps speakerphone calls feedback-free. Tap the paperclip (📎) anytime to translate a WhatsApp voice note or audio clip.'}
                   </p>
                 </div>
               </div>
 
-              {/* Calm Privacy Note */}
-              <div className="rounded-xl bg-slate-800/40 border border-slate-700/60 px-3 py-2 flex items-start gap-2 text-[11px] vb-text-muted">
+              <div className="rounded-xl bg-slate-800/40 border border-slate-700/60 px-3 py-2 flex items-start gap-2 text-[11px] vb-text-muted leading-relaxed">
                 <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
                 <span>
-                  {isEs
-                    ? 'Ayuda con IA para uso cotidiano — avisa al usar traductor en llamadas y no la uses para emergencias médicas o legales.'
-                    : 'AI assistance for everyday talk — announce translation on calls, and never rely on it for medical or legal emergencies.'}
+                  {isHi
+                    ? 'यह AI अनुवाद रोज़ाना परिवार से जुड़ने के लिए है — मेडिकल या कानूनी आपातकाल में इसका उपयोग न करें।'
+                    : 'AI assistance for everyday family talk — never rely on it for medical or legal emergencies.'}
                 </span>
               </div>
             </>
           ) : (
             <>
-              {/* iPhone / iPad (Safari) */}
               <div className="rounded-2xl vb-subtle border border-teal-500/25 p-3.5 space-y-2">
                 <div className="flex items-center gap-2">
                   <div className="w-7 h-7 rounded-lg bg-teal-500/15 text-teal-300 inline-flex items-center justify-center shrink-0">
                     <Smartphone className="w-4 h-4" />
                   </div>
                   <h3 className="text-xs sm:text-sm font-extrabold text-teal-300">
-                    {isEs ? 'iPhone / iPad (Safari)' : 'iPhone / iPad (Safari)'}
+                    iPhone / iPad (Safari)
                   </h3>
                 </div>
                 <ol className="text-xs vb-text-secondary space-y-1.5 list-decimal list-inside leading-relaxed">
                   <li>
-                    {isEs ? 'Abre ' : 'Open '}
-                    <span className="font-mono text-[11px] text-teal-300">
-                      vbridge-omega.vercel.app
-                    </span>
-                    {isEs ? ' en Safari.' : ' in Safari.'}
+                    {isHi ? 'Safari में खोलें: ' : 'Open '}
+                    <span className="font-mono text-[11px] text-teal-300">{liveUrl}</span>
                   </li>
                   <li>
-                    {isEs ? 'Toca ' : 'Tap '}
+                    {isHi ? 'नीचे ' : 'Tap '}
                     <span className="inline-flex items-center gap-0.5 font-extrabold text-slate-100">
-                      <Share className="w-3 h-3 text-teal-400 inline" />{' '}
-                      {isEs ? 'Compartir' : 'Share'}
+                      <Share className="w-3 h-3 text-teal-400 inline" /> Share
                     </span>
-                    {isEs ? ' (cuadro con flecha arriba).' : ' (square with arrow up).'}
+                    {isHi ? ' दबाएँ।' : ' (square with arrow up).'}
                   </li>
                   <li>
-                    {isEs ? 'Toca ' : 'Tap '}
-                    <strong className="text-slate-100">
-                      {isEs ? 'Agregar a inicio' : 'Add to Home Screen'}
-                    </strong>
-                    {isEs ? ' → toca ' : ' → tap '}
-                    <strong className="text-slate-100">{isEs ? 'Agregar' : 'Add'}</strong>.
+                    {isHi ? 'चुनें ' : 'Tap '}
+                    <strong className="text-slate-100">Add to Home Screen</strong> →{' '}
+                    <strong className="text-slate-100">Add</strong>.
                   </li>
                 </ol>
               </div>
 
-              {/* Android (Chrome) */}
               <div className="rounded-2xl vb-subtle border border-indigo-500/25 p-3.5 space-y-2">
                 <div className="flex items-center gap-2">
                   <div className="w-7 h-7 rounded-lg bg-indigo-500/15 text-indigo-300 inline-flex items-center justify-center shrink-0">
                     <Download className="w-4 h-4" />
                   </div>
                   <h3 className="text-xs sm:text-sm font-extrabold text-indigo-300">
-                    {isEs ? 'Android (Chrome)' : 'Android (Chrome)'}
+                    Android (Chrome)
                   </h3>
                 </div>
                 <ol className="text-xs vb-text-secondary space-y-1.5 list-decimal list-inside leading-relaxed">
                   <li>
-                    {isEs ? 'Abre ' : 'Open '}
-                    <span className="font-mono text-[11px] text-indigo-300">
-                      vbridge-omega.vercel.app
-                    </span>
-                    {isEs ? ' en Chrome.' : ' in Chrome.'}
+                    {isHi ? 'Chrome में खोलें: ' : 'Open '}
+                    <span className="font-mono text-[11px] text-indigo-300">{liveUrl}</span>
                   </li>
                   <li>
-                    {isEs ? 'Toca ' : 'Tap '}
+                    {isHi ? 'ऊपर दाएँ ' : 'Tap '}
                     <span className="inline-flex items-center gap-0.5 font-extrabold text-slate-100">
-                      <MoreVertical className="w-3 h-3 text-indigo-300 inline" />{' '}
-                      {isEs ? 'Menú (⋮)' : 'Menu (⋮)'}
+                      <MoreVertical className="w-3 h-3 text-indigo-300 inline" /> Menu (⋮)
                     </span>
-                    {isEs ? ' arriba a la derecha.' : ' in the top-right corner.'}
+                    {isHi ? ' दबाएँ।' : ' in the top-right corner.'}
                   </li>
                   <li>
-                    {isEs ? 'Toca ' : 'Tap '}
-                    <strong className="text-slate-100">
-                      {isEs ? 'Instalar app' : 'Install app'}
-                    </strong>{' '}
-                    {isEs ? '(o ' : '(or '}
-                    <strong className="text-slate-100">
-                      {isEs ? 'Agregar a pantalla principal' : 'Add to Home screen'}
-                    </strong>
-                    {isEs ? ') → confirma ' : ') → confirm '}
-                    <strong className="text-slate-100">{isEs ? 'Instalar' : 'Install'}</strong>.
+                    {isHi ? 'चुनें ' : 'Tap '}
+                    <strong className="text-slate-100">Install app</strong> →{' '}
+                    <strong className="text-slate-100">Install</strong>.
                   </li>
                 </ol>
               </div>
 
-              {/* 1-Tap Copy Shareable Guide Button */}
               <button
                 type="button"
                 onClick={() => void handleCopyShareableGuide()}
@@ -393,12 +333,12 @@ export const OnboardingGuideModal: React.FC<OnboardingGuideModalProps> = ({
                 {copiedGuide ? (
                   <>
                     <Check className="w-4 h-4 shrink-0" />
-                    <span>{isEs ? '¡Copiado! Pégalo en WhatsApp o SMS' : 'Copied! Paste into WhatsApp or SMS'}</span>
+                    <span>{isHi ? 'कॉपी हुआ! व्हाट्सएप पर भेजें' : 'Copied! Paste into WhatsApp'}</span>
                   </>
                 ) : (
                   <>
                     <Copy className="w-4 h-4 shrink-0" />
-                    <span>{isEs ? 'Copiar guía para compartir' : 'Copy Shareable Guide'}</span>
+                    <span>{isHi ? 'गाइड कॉपी करें' : 'Copy Shareable Guide'}</span>
                   </>
                 )}
               </button>
@@ -413,7 +353,7 @@ export const OnboardingGuideModal: React.FC<OnboardingGuideModalProps> = ({
             onClick={onClose}
             className="w-full h-11 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 font-extrabold text-sm shadow-md active:scale-[0.98] transition cursor-pointer"
           >
-            {isEs ? 'Entendido • Comenzar a traducir' : 'Got It • Start Translating'}
+            {isHi ? 'समझ गया • बात शुरू करें' : 'Got It • Start Talking'}
           </button>
           {onOpenReportIssue && (
             <button
@@ -421,8 +361,8 @@ export const OnboardingGuideModal: React.FC<OnboardingGuideModalProps> = ({
               onClick={onOpenReportIssue}
               className="w-full text-center text-[11px] vb-text-muted hover:text-teal-300 transition cursor-pointer py-0.5"
             >
-              {isEs
-                ? '¿Algo no funciona bien? Reportar un problema →'
+              {isHi
+                ? 'कुछ ठीक नहीं चल रहा? समस्या बताएँ →'
                 : 'Something not working? Report an issue →'}
             </button>
           )}

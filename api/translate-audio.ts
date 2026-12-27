@@ -10,9 +10,9 @@ import {
 interface TranslateAudioBody {
   audioBase64?: string;
   mimeType?: string;
-  direction?: 'auto' | 'en_to_es' | 'es_to_en';
+  direction?: 'auto' | 'en_to_hi' | 'hi_to_en' | 'en_to_es' | 'es_to_en';
   englishLocale?: 'en-US' | 'en-IN' | 'en-GB' | 'en-AU';
-  tone?: 'casual' | 'formal' | 'direct';
+  tone?: 'family' | 'warm' | 'casual' | 'formal' | 'direct';
 }
 
 const MAX_BASE64_LENGTH = MAX_AUDIO_BASE64_CHARS;
@@ -39,10 +39,11 @@ function accentDisplayName(accent: string): string {
       return 'Indian English';
     case 'en-GB':
       return 'British English';
-    case 'en-AU':
-      return 'Australian English';
-    default:
+    case 'en-US':
       return 'US English';
+    case 'en-AU':
+    default:
+      return 'Australian English';
   }
 }
 
@@ -87,26 +88,25 @@ export default async function handler(
   const englishLocale =
     body.englishLocale === 'en-IN' ||
     body.englishLocale === 'en-GB' ||
-    body.englishLocale === 'en-AU' ||
-    body.englishLocale === 'en-US'
+    body.englishLocale === 'en-US' ||
+    body.englishLocale === 'en-AU'
       ? body.englishLocale
-      : 'en-US';
+      : 'en-AU';
   const accentLabel = accentDisplayName(englishLocale);
+
   const direction =
-    body.direction === 'en_to_es' || body.direction === 'es_to_en' ? body.direction : 'auto';
-  const registerText =
-    body.tone === 'formal'
-      ? 'formal polite Mexican Spanish ("usted")'
-      : body.tone === 'direct'
-        ? 'direct, short everyday Mexican Spanish (strip filler words)'
-        : 'friendly casual Mexican Spanish ("tú")';
+    body.direction === 'en_to_hi' || body.direction === 'en_to_es'
+      ? 'en_to_hi'
+      : body.direction === 'hi_to_en' || body.direction === 'es_to_en'
+        ? 'hi_to_en'
+        : 'auto';
 
   const directionRule =
-    direction === 'en_to_es'
-      ? `DIRECTION LOCKED: The speaker is speaking ${accentLabel} (${englishLocale}). Transcribe in English and translate into natural ${registerText} (es-MX).`
-      : direction === 'es_to_en'
-        ? `DIRECTION LOCKED: The speaker is speaking Mexican Spanish (es-MX). Transcribe in Spanish and translate into natural ${accentLabel} (${englishLocale}).`
-        : `AUTO-DETECT LANGUAGE: Detect whether the speaker spoke English (${accentLabel}) or Mexican Spanish (es-MX). If English -> translate into natural ${registerText} (es-MX). If Spanish -> translate into natural ${accentLabel} (${englishLocale}).`;
+    direction === 'en_to_hi'
+      ? `DIRECTION LOCKED: The speaker is speaking ${accentLabel} (${englishLocale}). Transcribe in English and translate into warm, affectionate family Hindi (hi-IN, Devanagari script).`
+      : direction === 'hi_to_en'
+        ? `DIRECTION LOCKED: The speaker is speaking Hindi or Chhattisgarhi-blended Hindi (hi-IN / CG). Transcribe accurately in Devanagari and translate warmly into simple, natural ${accentLabel} (${englishLocale}).`
+        : `AUTO-DETECT LANGUAGE: Detect whether the speaker spoke English (${accentLabel}) or Hindi / Chhattisgarhi (hi-IN / CG). If English -> translate into warm, affectionate family Hindi (hi-IN, Devanagari). If Hindi or Chhattisgarhi -> transcribe in Devanagari and translate warmly into simple, natural ${accentLabel} (${englishLocale}).`;
 
   const started = Date.now();
   const uploadBytes = Math.round((audioBase64.length * 3) / 4);
@@ -117,17 +117,19 @@ export default async function handler(
       generation_config: { thinking_level: 'minimal', temperature: 0.2 },
       store: false,
       system_instruction: [
-        'You are VBridge, a real-time spoken voice interpreter for everyday English ↔ Mexican Spanish (es-MX).',
+        'You are VBridge Family, a calm, warm spoken voice interpreter for an Australian granddaughter (en-AU) and her family in India speaking Hindi blended with Chhattisgarhi (hi-IN / CG).',
         directionRule,
-        'Handle regional idioms naturally (prepone, flat, petrol, ahorita, junta) and preserve ALL numbers, prices, currencies, dates, and times verbatim (e.g., $450, 1.5, 7:30).',
+        'Always use a warm, affectionate Family tone — respectful for grandparents and simple, loving for kids.',
+        'Understand casual Aussie phrasing/slang (mate, arvo, brekkie, heaps, no worries, kindy, footy, ta) AND Chhattisgarhi words/cadence (नोनी, दादी, मया, बने, सुग्घर, संगवारी, मोर, तोर, का हाल हे, खा लिस का, जोहार) naturally.',
+        'Preserve ALL numbers, ages, times, dates, and family names verbatim.',
         'If the audio contains only silence or unintelligible background noise, return empty transcript and empty translatedText (never hallucinate speech).',
-        `Optionally provide 1-2 short, practical suggested Mexican Spanish (es-MX) replies using ${registerText}.`,
+        'Optionally provide 1-2 short, warm suggested family replies in Devanagari Hindi (hi-IN) when the audio was Hindi/CG, or in simple English (en-AU) when the audio was English.',
         'Return ONLY valid JSON matching the requested schema.',
       ].join('\n'),
       input: [
         {
           type: 'text',
-          text: 'Transcribe the spoken audio accurately, detect source/target locales, and translate naturally in one step.',
+          text: 'Transcribe the spoken family audio or WhatsApp voice note accurately, detect source/target locales, and translate warmly in one step.',
         },
         {
           type: 'audio',
@@ -145,11 +147,11 @@ export default async function handler(
             translatedText: { type: 'string' },
             detectedSourceLocale: {
               type: 'string',
-              enum: ['en-US', 'en-IN', 'en-GB', 'en-AU', 'es-MX'],
+              enum: ['en-AU', 'en-US', 'en-IN', 'en-GB', 'hi-IN'],
             },
             resolvedTargetLocale: {
               type: 'string',
-              enum: ['en-US', 'en-IN', 'en-GB', 'en-AU', 'es-MX'],
+              enum: ['en-AU', 'en-US', 'en-IN', 'en-GB', 'hi-IN'],
             },
             suggestedReplies: {
               type: 'array',
@@ -196,8 +198,8 @@ export default async function handler(
           .slice(0, 2)
       : [];
 
-    const fallbackSource = direction === 'en_to_es' ? englishLocale : 'es-MX';
-    const fallbackTarget = direction === 'en_to_es' ? 'es-MX' : englishLocale;
+    const fallbackSource = direction === 'en_to_hi' ? englishLocale : 'hi-IN';
+    const fallbackTarget = direction === 'en_to_hi' ? 'hi-IN' : englishLocale;
     const detectedSourceLocale = parsed.detectedSourceLocale || fallbackSource;
     const resolvedTargetLocale = parsed.resolvedTargetLocale || fallbackTarget;
 

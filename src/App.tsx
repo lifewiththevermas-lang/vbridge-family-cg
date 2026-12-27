@@ -7,13 +7,15 @@ import {
   Copy,
   Eye,
   EyeOff,
+  Heart,
   HelpCircle,
   History,
   KeyRound,
   Loader2,
   Mic,
   Moon,
-  Music,
+  Paperclip,
+  Phone,
   QrCode,
   RotateCw,
   Send,
@@ -33,11 +35,8 @@ import {
   EnglishAccent,
   EnglishLocale,
   GeminiModelId,
-  GroupSpeakerId,
   LocaleCode,
-  MexicoTone,
   PipelineStatus,
-  ScenarioMode,
   SpeakerSide,
   TranscriptTurn,
   TranslationAdapterId,
@@ -48,7 +47,7 @@ import {
   ENGLISH_ACCENT_OPTIONS,
   resolveEnglishLocale,
 } from './data/accents';
-import { MEXICO_CATEGORIES, MEXICO_PHRASEBOOK } from './data/phrasebooks';
+import { FAMILY_CATEGORIES, FAMILY_PHRASEBOOK } from './data/phrasebooks';
 import { AudioPipelineService } from './services/audioPipelineService';
 import { LiveMicRecorder } from './services/liveMicRecorder';
 import { ChunkerFlushPayload, ChunkerService } from './services/chunkerService';
@@ -60,13 +59,10 @@ import {
 } from './services/translationService';
 import { resolveEffectiveGender, ttsService } from './services/ttsService';
 import { CustomDropdown, DropdownOption } from './components/CustomDropdown';
-import { PhoneCallView } from './components/PhoneCallView';
+import { PhoneCallView, PhoneDirection } from './components/PhoneCallView';
 import { AuthScreen } from './components/AuthScreen';
 import { ADMIN_DEVICE_FLAG_KEY, AdminConsole } from './components/AdminConsole';
 import { AccountSecurityPanel } from './components/AccountSecurityPanel';
-import { GroupModeStage, GroupSubMode } from './components/GroupModeStage';
-import { MarketModeStage, MarketQuickPill } from './components/MarketModeStage';
-import { PartyModeStage } from './components/PartyModeStage';
 import {
   BeforeInstallPromptEventLike,
   InstallShareModal,
@@ -87,36 +83,19 @@ import {
   setAdminAccessCode,
 } from './components/AccessCodeGate';
 import { AuthUser, MASTER_ADMIN_USERNAME, authService } from './services/authService';
-import { analyticsService, mapMexicoToneToUsageTone } from './services/analyticsService';
+import { analyticsService } from './services/analyticsService';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
-import {
-  EnrolledSpeaker,
-  GroupAudioRecorder,
-  diarizeGroupSegment,
-  enrollSpeakerFromAudio,
-  recordVoiceEnrollmentSample,
-} from './services/groupAudioService';
-import {
-  PartyLyricEntry,
-  PartyLyricsOutcome,
-  PartyTargetLang,
-  PartyVocalRecorder,
-  analyzePartyLyrics,
-  dedupeBoundaryLines,
-} from './services/partyAudioService';
 import { UiLanguage, useLanguage } from './contexts/LanguageContext';
 
 const LEGACY_SIMPLE_SESSION_ID = 'vozbridge-en-mx-history';
-const USER_HISTORY_PREFIX = 'vbridge_history_';
-const LEGACY_PURGED_FLAG = 'vbridge_legacy_history_purged_v1';
+const USER_HISTORY_PREFIX = 'vbridge_family_history_';
+const LEGACY_PURGED_FLAG = 'vbridge_family_legacy_purged_v1';
+const DEVANAGARI_RE = /[\u0900-\u097F]/;
 
-type OneToOneSubMode = 'chat' | 'quick' | 'phone';
+type FamilySubMode = 'chat' | 'phone';
 
-function resolveOneToOneSubMode(mode: AppMode, scen: ScenarioMode): OneToOneSubMode | null {
-  if (mode === 'phone_call') return 'phone';
-  if (mode === 'face_to_face' && scen === 'market') return 'quick';
-  if (mode === 'face_to_face' && scen === 'one_to_one') return 'chat';
-  return null;
+function resolveFamilySubMode(mode: AppMode): FamilySubMode {
+  return mode === 'phone_call' ? 'phone' : 'chat';
 }
 
 function purgeLegacyGlobalHistoryOnce(): void {
@@ -272,93 +251,22 @@ export function App(): React.ReactElement {
 
   // Persistent user preferences & data
   const [settings, setSettings] = useState<AppSettings>(() => storageService.getSettings());
-  const [tone, setToneState] = useState<MexicoTone>(() => {
-    try {
-      const saved = window.localStorage.getItem('vbridge_tone_v1');
-      if (saved === 'formal' || saved === 'casual') return saved;
-    } catch {
-      // ignore storage errors
-    }
-    return 'casual';
-  }); // 'casual' = Tú | 'formal' = Usted
-  const setTone = useCallback((next: MexicoTone) => {
-    setToneState(next);
-    try {
-      window.localStorage.setItem('vbridge_tone_v1', next);
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
   const [turns, setTurns] = useState<TranscriptTurn[]>(() =>
     loadUserHistory(authService.getCurrentUser())
   );
-  // Strictly isolate active output & phone call feed per 1:1 sub-mode (Chat | Quick | Phone)
+  // Strictly isolate active output & phone call feed per Family mode (1:1 Chat | Phone)
   const [activeOutputBySubMode, setActiveOutputBySubMode] = useState<
-    Record<OneToOneSubMode, TranscriptTurn | null>
-  >({ chat: null, quick: null, phone: null });
+    Record<FamilySubMode, TranscriptTurn | null>
+  >({ chat: null, phone: null });
   const [phoneTurns, setPhoneTurns] = useState<TranscriptTurn[]>([]);
   const [glossary] = useState(() => storageService.getGlossary());
 
-  // Mode & Scenario State
+  // Mode State (Calm 2-mode Family shell: 1:1 Chat | Phone)
   const [appMode, setAppMode] = useState<AppMode>('face_to_face');
-  const [scenario, setScenario] = useState<ScenarioMode>('one_to_one');
+  const chatAudioInputRef = useRef<HTMLInputElement>(null);
 
-  // Group Mode State (Unlimited Voice-Enrolled Speakers + Auto-Diarization + Lecture Mode)
-  const [groupSubMode, setGroupSubMode] = useState<GroupSubMode>('multi');
-  const [activeGroupSpeaker] = useState<GroupSpeakerId>('GUEST_1');
-  const [enrolledSpeakers, setEnrolledSpeakers] = useState<EnrolledSpeaker[]>([]);
-  const enrolledSpeakersRef = useRef<EnrolledSpeaker[]>([]);
-  enrolledSpeakersRef.current = enrolledSpeakers;
-  const [activeTalkingSpeakerId, setActiveTalkingSpeakerId] = useState<string | null>(null);
-  const [diarizationMode, setDiarizationMode] = useState<'auto' | 'manual_fallback'>(() =>
-    GroupAudioRecorder.isSupported() ? 'auto' : 'manual_fallback'
-  );
-  const [diarizingChunk, setDiarizingChunk] = useState(false);
-  const [groupStage, setGroupStage] = useState<'ready' | 'listening' | 'uploading' | 'translating'>(
-    'ready'
-  );
-  const [diarizeRetryHint, setDiarizeRetryHint] = useState<string | null>(null);
-  const [enrollingPhase, setEnrollingPhase] = useState<'idle' | 'recording' | 'analyzing'>('idle');
-  const [enrollingCountdown, setEnrollingCountdown] = useState<number | null>(null);
-  const [enrollError, setEnrollError] = useState<string | null>(null);
-  const [groupFeedPaused, setGroupFeedPaused] = useState(false);
-  const [groupAudioEnabled, setGroupAudioEnabled] = useState(false); // muted by default in Group mode
-  const [groupTurns, setGroupTurns] = useState<TranscriptTurn[]>([]);
-  const [clearedGroupBackup, setClearedGroupBackup] = useState<TranscriptTurn[] | null>(null);
-  const undoClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const groupRecorderRef = useRef<GroupAudioRecorder | null>(null);
-  const groupWasListeningBeforePauseRef = useRef(false);
-  const diarizeBackoffUntilRef = useRef(0);
-  const diarizeBackoffStepRef = useRef(0);
-  const diarizeQueueRef = useRef<Promise<void>>(Promise.resolve());
-
-  // Party Mode State (Live Music & Club Lyric Translator — strictly visual-first, muted)
-  const [partyTargetLang, setPartyTargetLang] = useState<PartyTargetLang>('en');
-  const partyTargetLangRef = useRef<PartyTargetLang>('en');
-  partyTargetLangRef.current = partyTargetLang;
-  const [partyEntries, setPartyEntries] = useState<PartyLyricEntry[]>([]);
-  const [partyNowPlaying, setPartyNowPlaying] = useState<{
-    artist?: string;
-    songTitle?: string;
-  } | null>(null);
-  const [partyListening, setPartyListening] = useState(false);
-  const [partyProcessing, setPartyProcessing] = useState(false);
-  const [partyInstrumental, setPartyInstrumental] = useState(false);
-  const [partyStatusHint, setPartyStatusHint] = useState<string | null>(null);
-  const partyRecorderRef = useRef<PartyVocalRecorder | null>(null);
-  const partyEntriesRef = useRef<PartyLyricEntry[]>([]);
-  partyEntriesRef.current = partyEntries;
-  const partyNowPlayingRef = useRef<{ artist?: string; songTitle?: string } | null>(null);
-  partyNowPlayingRef.current = partyNowPlaying;
-  const partySessionAbortRef = useRef<AbortController | null>(null);
-  const partyPendingMapRef = useRef<Map<number, PartyLyricsOutcome>>(new Map());
-  const partyNextSeqRef = useRef(1);
-  const partyVerseGroupRef = useRef(1);
-  const partyInFlightCountRef = useRef(0);
-  const partyStallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // Phone Call Mode State
-  const [phoneDirection, setPhoneDirection] = useState<'auto' | 'es_to_en' | 'en_to_es'>('auto');
+  // Phone Call Mode & WhatsApp Voice Note State
+  const [phoneDirection, setPhoneDirection] = useState<PhoneDirection>('auto');
   const [autoTranslateCaller, setAutoTranslateCaller] = useState(true);
   const [audioResult, setAudioResult] = useState<AudioTranslationResult | null>(null);
   const [audioBusy, setAudioBusy] = useState(false);
@@ -369,7 +277,7 @@ export function App(): React.ReactElement {
 
   // Live Interpreter State
   const [status, setStatus] = useState<PipelineStatus>('idle');
-  const [oneToOneDirection, setOneToOneDirection] = useState<'auto' | 'en_to_es' | 'es_to_en'>(
+  const [oneToOneDirection, setOneToOneDirection] = useState<'auto' | 'en_to_hi' | 'hi_to_en'>(
     'auto'
   );
   const [pipelineStage, setPipelineStage] = useState<
@@ -421,10 +329,8 @@ export function App(): React.ReactElement {
   } | null>(null);
   const [retryAudioPayload, setRetryAudioPayload] = useState<{
     blob: Blob;
-    direction: 'auto' | 'en_to_es' | 'es_to_en';
+    direction: 'auto' | 'en_to_hi' | 'hi_to_en';
     englishLocale: EnglishLocale;
-    tone: MexicoTone;
-    subMode: 'chat' | 'quick';
   } | null>(null);
 
   const resolvedEnglishLocale: EnglishLocale = useMemo(
@@ -445,32 +351,22 @@ export function App(): React.ReactElement {
 
   // Latest ref so async STT/Chunker callbacks never use stale closures
   const stateRef = useRef({
-    tone,
     activeSpeaker,
     settings,
     glossary,
     resolvedEnglishLocale,
     appMode,
-    scenario,
-    activeGroupSpeaker,
-    groupFeedPaused,
-    groupAudioEnabled,
     autoTranslateCaller,
     phoneDirection,
     currentUser,
     isMasterAdmin,
   });
   stateRef.current = {
-    tone,
     activeSpeaker,
     settings,
     glossary,
     resolvedEnglishLocale,
     appMode,
-    scenario,
-    activeGroupSpeaker,
-    groupFeedPaused,
-    groupAudioEnabled,
     autoTranslateCaller,
     phoneDirection,
     currentUser,
@@ -480,7 +376,6 @@ export function App(): React.ReactElement {
   const callerPauseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const audioPipelineRef = useRef<AudioPipelineService | null>(null);
   const chunkerRef = useRef<ChunkerService | null>(null);
-  const groupChunkerRef = useRef<ChunkerService | null>(null);
   const committedBufferRef = useRef('');
   const interimTextRef = useRef('');
   const bufferSpeakerRef = useRef<SpeakerSide | null>(null);
@@ -522,7 +417,6 @@ export function App(): React.ReactElement {
     setDetectedGender('unknown');
     setDetectedMedianHz(null);
     chunkerRef.current?.reset(false);
-    groupChunkerRef.current?.reset(false);
   }, []);
 
   // Sync theme & reduced motion on <html>
@@ -624,7 +518,7 @@ export function App(): React.ReactElement {
       rateOverride?: number
     ) => {
       const cur = stateRef.current;
-      const targetLocale = locale === 'es-MX' ? 'es-MX' : cur.resolvedEnglishLocale;
+      const targetLocale: LocaleCode = locale === 'hi-IN' ? 'hi-IN' : cur.resolvedEnglishLocale;
       const effectiveGender = resolveEffectiveGender(
         cur.settings.voiceGenderPreference,
         detectedOverride ?? detectedGenderRef.current
@@ -663,13 +557,9 @@ export function App(): React.ReactElement {
       const autoDetect = options.autoDetect ?? chosenSpeaker === null;
 
       const sourceLocale: LocaleCode =
-        chosenSpeaker === 'local' ? 'es-MX' : cur.resolvedEnglishLocale;
+        chosenSpeaker === 'local' ? 'hi-IN' : cur.resolvedEnglishLocale;
       const targetLocale: LocaleCode =
-        chosenSpeaker === 'local' ? cur.resolvedEnglishLocale : 'es-MX';
-
-      // Market Mode enforces Direct & Short register automatically
-      const effectiveTone: MexicoTone =
-        cur.appMode === 'face_to_face' && cur.scenario === 'market' ? 'direct' : cur.tone;
+        chosenSpeaker === 'local' ? cur.resolvedEnglishLocale : 'hi-IN';
 
       setIsTranslating(true);
       setStreamingText('');
@@ -683,13 +573,13 @@ export function App(): React.ReactElement {
         const result = await translationService.translate(
           {
             text: cleaned,
-            corridor: 'mexico',
+            corridor: 'family',
             sourceLocale,
             targetLocale,
             rollingContext,
             glossaryTerms: cur.glossary,
-            mexicoTone: effectiveTone,
-            familyDialect: 'hindi',
+            mexicoTone: 'casual',
+            familyDialect: 'hindi_chhattisgarhi',
             familyRole: 'grandma',
             autoDetectDirection: autoDetect,
             englishAccent: cur.settings.englishAccent,
@@ -699,10 +589,7 @@ export function App(): React.ReactElement {
             apiKey: cur.isMasterAdmin ? cur.settings.geminiApiKey : '',
             model: cur.settings.geminiModel,
             onPartialText:
-              cur.appMode === 'face_to_face' &&
-              (cur.scenario === 'one_to_one' || cur.scenario === 'market')
-                ? (partial) => setStreamingText(partial)
-                : undefined,
+              cur.appMode === 'face_to_face' ? (partial) => setStreamingText(partial) : undefined,
           }
         );
 
@@ -720,7 +607,7 @@ export function App(): React.ReactElement {
         const turn: TranscriptTurn = {
           id: `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           timestamp: Date.now(),
-          corridor: 'mexico',
+          corridor: 'family',
           speaker: result.speaker,
           sourceLocale: result.detectedSourceLocale,
           targetLocale: result.resolvedTargetLocale,
@@ -728,25 +615,16 @@ export function App(): React.ReactElement {
           translatedText: result.translatedText,
           adapter: result.adapter,
           latencyMs: result.latencyMs,
-          tone: effectiveTone,
+          dialect: 'hindi_chhattisgarhi',
           culturalNote: result.culturalNote,
           confidence: options.confidence,
           detectedVoiceGender: spokenGenderInput,
           spokenVoiceGender: voiceSelection.matchedGender,
           spokenVoiceName: voiceSelection.voice?.name,
           spokenRate: cur.settings.ttsRate,
-          groupSpeaker:
-            cur.appMode === 'face_to_face' && cur.scenario === 'group'
-              ? cur.activeGroupSpeaker
-              : undefined,
         };
 
         chunkerRef.current?.recordContextTurn({
-          speaker: turn.speaker,
-          source: turn.sourceText,
-          translated: turn.translatedText,
-        });
-        groupChunkerRef.current?.recordContextTurn({
           speaker: turn.speaker,
           source: turn.sourceText,
           translated: turn.translatedText,
@@ -755,7 +633,7 @@ export function App(): React.ReactElement {
         setLastLatencyMs(result.latencyMs);
         setLastAdapter(result.adapter);
 
-        const targetSubMode = resolveOneToOneSubMode(cur.appMode, cur.scenario);
+        const targetSubMode = resolveFamilySubMode(cur.appMode);
 
         const isDuplicatePhoneCapture = (prev: TranscriptTurn[]) => {
           if (cur.appMode !== 'phone_call' || prev.length === 0) return false;
@@ -787,26 +665,18 @@ export function App(): React.ReactElement {
             return [turn, ...prev].slice(0, 50);
           });
           setActiveOutputBySubMode((prev) => ({ ...prev, phone: turn }));
-        } else if (targetSubMode === 'chat' || targetSubMode === 'quick') {
-          setActiveOutputBySubMode((prev) => ({ ...prev, [targetSubMode]: turn }));
-        }
-
-        if (cur.appMode === 'face_to_face' && cur.scenario === 'group') {
-          setGroupTurns((prev) => [...prev, turn].slice(-60));
-          setClearedGroupBackup(null);
+        } else {
+          setActiveOutputBySubMode((prev) => ({ ...prev, chat: turn }));
         }
 
         if (cur.currentUser) {
           authService.recordTranslationActivity(cur.currentUser.id);
         }
-        if (targetSubMode) {
-          void analyticsService.logEvent({
-            event_type: 'translate_1to1',
-            mode: targetSubMode,
-            tone: mapMexicoToneToUsageTone(effectiveTone),
-            user: cur.currentUser,
-          });
-        }
+        void analyticsService.logEvent({
+          event_type: 'translate_1to1',
+          mode: targetSubMode,
+          user: cur.currentUser,
+        });
 
         setRetryPayload(null);
         setNotice((prev) =>
@@ -819,14 +689,12 @@ export function App(): React.ReactElement {
             : prev
         );
 
-        // Smart Phone Call Mode audio: Spanish detected -> silent English captions;
-        // English detected -> speak crisp Mexican Spanish into call with Echo Guard!
+        // Smart Phone Call Mode audio: Hindi/CG detected -> silent English captions;
+        // English detected -> speak warm Hindi into call with Echo Guard!
         const shouldSpeak =
           cur.appMode === 'phone_call'
-            ? result.resolvedTargetLocale === 'es-MX' && !options.skipAutoSpeak
-            : cur.appMode === 'face_to_face' && cur.scenario === 'group'
-              ? cur.groupAudioEnabled && !options.skipAutoSpeak
-              : cur.settings.autoSpeak && !options.skipAutoSpeak;
+            ? result.resolvedTargetLocale === 'hi-IN' && !options.skipAutoSpeak
+            : cur.settings.autoSpeak && !options.skipAutoSpeak;
 
         if (shouldSpeak) {
           if (audioPipelineRef.current?.isRunning()) {
@@ -852,8 +720,7 @@ export function App(): React.ReactElement {
         });
         void analyticsService.logEvent({
           event_type: 'translate_error',
-          mode: resolveOneToOneSubMode(cur.appMode, cur.scenario) ?? 'chat',
-          tone: mapMexicoToneToUsageTone(effectiveTone),
+          mode: resolveFamilySubMode(cur.appMode),
           user: cur.currentUser,
         });
         if (err instanceof TranslationError) {
@@ -868,7 +735,7 @@ export function App(): React.ReactElement {
               kind: 'offline',
               title: 'You are offline',
               message: err.message,
-              hint: 'Reconnect to translate, or tap a Quick Phrase.',
+              hint: 'Reconnect to translate, or tap Family Phrases.',
             });
           } else {
             setNotice({
@@ -894,7 +761,7 @@ export function App(): React.ReactElement {
     [persistHistory, speakText]
   );
 
-  // Initialize Chunkers (1:1 optional pause + Group 1.2s/15-word streaming), AudioPipeline, & Echo Guard
+  // Initialize Chunker, AudioPipeline, & Echo Guard
   useEffect(() => {
     const chunker = new ChunkerService({
       pauseMs: 900,
@@ -917,38 +784,11 @@ export function App(): React.ReactElement {
     });
     chunkerRef.current = chunker;
 
-    const groupChunker = new ChunkerService({
-      pauseMs: 1200,
-      maxWords: 15,
-      maxContextTurns: 3,
-      onInterimChange: (buf) => {
-        if (stateRef.current.appMode === 'face_to_face' && stateRef.current.scenario === 'group') {
-          interimTextRef.current = buf;
-          setInterimText(buf);
-        }
-      },
-      onFlush: (payload) => {
-        if (
-          stateRef.current.appMode !== 'face_to_face' ||
-          stateRef.current.scenario !== 'group' ||
-          stateRef.current.groupFeedPaused
-        ) {
-          return;
-        }
-        void executeTranslation(payload.text, {
-          rollingContext: payload.rollingContext,
-          confidence: payload.confidence,
-          autoDetect: stateRef.current.activeSpeaker === null,
-        });
-      },
-    });
-    groupChunkerRef.current = groupChunker;
-
     const pipeline = new AudioPipelineService({
       onSpeechChunk: (text, isFinal, confidence) => {
         const cur = stateRef.current;
 
-        // Phone Call Mode: continuous incoming/auto buffer + optional 1.5s pause auto-translate
+        // Phone Call Mode: continuous incoming/auto buffer + 3.0s pause auto-translate
         if (cur.appMode === 'phone_call') {
           if (isFinal) {
             interimTextRef.current = '';
@@ -964,8 +804,6 @@ export function App(): React.ReactElement {
             callerPauseTimerRef.current = null;
           }
 
-          // Complete-phrase capture: generous 3.0s real end-of-turn silence for incoming caller
-          // (never cuts off on brief breaths; Answer waits explicitly for "Done • Send Reply")
           if (cur.autoTranslateCaller && bufferSpeakerRef.current === 'local') {
             callerPauseTimerRef.current = setTimeout(() => {
               callerPauseTimerRef.current = null;
@@ -988,20 +826,12 @@ export function App(): React.ReactElement {
           return;
         }
 
-        // Group Mode: continuous streaming chunks auto-translate on >=1.2s pause or ~15 words
-        if (cur.appMode === 'face_to_face' && cur.scenario === 'group') {
-          if (!cur.groupFeedPaused && text) {
-            groupChunker.ingest(text, isFinal, confidence);
-          }
-          return;
-        }
-
         if (cur.settings.autoTranslateOnPause) {
           if (text) chunker.ingest(text, isFinal, confidence);
           return;
         }
 
-        // DEFAULT (1:1 & Market): Listen First → Translate When Asked
+        // DEFAULT (1:1 Chat): Listen First -> Translate When Asked
         if (isFinal) {
           interimTextRef.current = '';
           setInterimText('');
@@ -1012,10 +842,7 @@ export function App(): React.ReactElement {
         }
       },
       onBeforeRestart: () => {
-        if (
-          stateRef.current.scenario !== 'group' &&
-          !stateRef.current.settings.autoTranslateOnPause
-        ) {
+        if (!stateRef.current.settings.autoTranslateOnPause) {
           commitPendingInterim();
         }
       },
@@ -1060,27 +887,18 @@ export function App(): React.ReactElement {
       unsubscribeTts();
       pipeline.destroy();
       liveMicRecorderRef.current?.cancel();
-      groupRecorderRef.current?.stop();
-      partyRecorderRef.current?.stop();
-      partySessionAbortRef.current?.abort();
-      if (partyStallTimerRef.current) clearTimeout(partyStallTimerRef.current);
       chunker.reset(true);
-      groupChunker.reset(true);
       ttsService.stop();
     };
   }, [executeTranslation, appendCommittedSegment, commitPendingInterim]);
 
-  // Keep pipeline settings in sync (Market Mode automatically boosts noise confidence gate)
+  // Keep pipeline settings in sync
   useEffect(() => {
-    const effectiveConfidence =
-      appMode === 'face_to_face' && scenario === 'market'
-        ? Math.max(settings.minConfidence, 0.65)
-        : settings.minConfidence;
     audioPipelineRef.current?.configure({
-      minConfidence: effectiveConfidence,
+      minConfidence: settings.minConfidence,
       echoGuardEnabled: settings.echoGuardEnabled,
     });
-  }, [settings.minConfidence, settings.echoGuardEnabled, appMode, scenario]);
+  }, [settings.minConfidence, settings.echoGuardEnabled]);
 
   // Sync STT locale immediately whenever accent changes during active English listening
   useEffect(() => {
@@ -1110,27 +928,11 @@ export function App(): React.ReactElement {
     }
     audioPipelineRef.current?.stop();
     liveMicRecorderRef.current?.cancel();
-    groupRecorderRef.current?.stop();
-    partyRecorderRef.current?.stop();
-    partySessionAbortRef.current?.abort();
-    partySessionAbortRef.current = null;
-    if (partyStallTimerRef.current) {
-      clearTimeout(partyStallTimerRef.current);
-      partyStallTimerRef.current = null;
-    }
-    partyPendingMapRef.current.clear();
-    partyInFlightCountRef.current = 0;
     ttsService.stop();
     clearSpeechBuffer();
     setLiveMicLevel(0);
     setStreamingText('');
     setPipelineStage('ready');
-    setGroupStage('ready');
-    setDiarizingChunk(false);
-    setPartyListening(false);
-    setPartyProcessing(false);
-    setPartyInstrumental(false);
-    setPartyStatusHint(null);
     setActiveSpeaker(null);
     setRetryPayload(null);
     setRetryAudioPayload(null);
@@ -1138,518 +940,13 @@ export function App(): React.ReactElement {
     setStatus('idle');
   };
 
-  const handleSelectOneToOnePreset = (preset: 'chat' | 'quick' | 'phone') => {
-    if (preset === 'phone') {
-      if (appMode === 'phone_call') return;
-      resetActiveCapture();
-      setAppMode('phone_call');
-      return;
-    }
-    handleSelectScenario(preset === 'quick' ? 'market' : 'one_to_one');
-  };
-
-  const handleSelectScenario = (nextScenario: ScenarioMode) => {
-    if (appMode === 'face_to_face' && scenario === nextScenario) return;
+  const handleSelectFamilyMode = (nextMode: AppMode) => {
+    if (appMode === nextMode) return;
     resetActiveCapture();
     chunkerRef.current?.reset(true);
-    groupChunkerRef.current?.reset(true);
     setIsTranslating(false);
     setCardFlipped(false);
-    if (nextScenario === 'group') {
-      setGroupAudioEnabled(false);
-      setGroupFeedPaused(false);
-    }
-    setAppMode('face_to_face');
-    setScenario(nextScenario);
-  };
-
-  const handleClearGroupFeed = () => {
-    if (groupTurns.length === 0) return;
-    if (undoClearTimerRef.current) clearTimeout(undoClearTimerRef.current);
-    setClearedGroupBackup(groupTurns);
-    setGroupTurns([]);
-    setActiveTalkingSpeakerId(null);
-    undoClearTimerRef.current = setTimeout(() => {
-      setClearedGroupBackup(null);
-      undoClearTimerRef.current = null;
-    }, 5000);
-  };
-
-  const handleUndoClearGroupFeed = () => {
-    if (!clearedGroupBackup) return;
-    if (undoClearTimerRef.current) {
-      clearTimeout(undoClearTimerRef.current);
-      undoClearTimerRef.current = null;
-    }
-    setGroupTurns(clearedGroupBackup);
-    setClearedGroupBackup(null);
-  };
-
-  const handleStartEnrollSample = async (): Promise<boolean> => {
-    if (enrollingPhase !== 'idle') return false;
-    setEnrollError(null);
-    const wasGroupListening =
-      Boolean(groupRecorderRef.current?.isRunning()) ||
-      Boolean(audioPipelineRef.current?.isRunning()) ||
-      status === 'listening';
-
-    resetActiveCapture();
-    setEnrollingPhase('recording');
-    const sample = await recordVoiceEnrollmentSample(4500, (sec) => {
-      setEnrollingCountdown(sec > 0 ? sec : null);
-    });
-    setEnrollingCountdown(null);
-
-    if (!sample) {
-      setEnrollingPhase('idle');
-      setEnrollError('Could not capture audio. Allow microphone access and speak for 4–5 seconds.');
-      if (wasGroupListening && stateRef.current.scenario === 'group') {
-        setTimeout(() => void startGroupAutoDiarization(stateRef.current.resolvedEnglishLocale), 150);
-      }
-      return false;
-    }
-
-    setEnrollingPhase('analyzing');
-    const res = await enrollSpeakerFromAudio({
-      audioBase64: sample.base64,
-      mimeType: sample.mimeType,
-      existingNames: enrolledSpeakersRef.current.map((s) => s.name),
-    });
-    setEnrollingPhase('idle');
-
-    if (!res.ok) {
-      setEnrollError(res.error);
-      if (wasGroupListening && stateRef.current.scenario === 'group') {
-        setTimeout(() => void startGroupAutoDiarization(stateRef.current.resolvedEnglishLocale), 150);
-      }
-      return false;
-    }
-
-    setEnrolledSpeakers((prev) => [
-      ...prev,
-      {
-        speakerId: res.data.speakerId,
-        name: res.data.name,
-        voiceProfile: res.data.voiceProfile,
-        colorIndex: prev.length,
-        sampleAudioBase64: sample.base64,
-        sampleMimeType: sample.mimeType,
-        enrolledAt: Date.now(),
-      },
-    ]);
-
-    // Mid-party seamless resume: if Group Mode was already listening, resume cleanly after 150ms iOS breath
-    if (wasGroupListening && stateRef.current.scenario === 'group') {
-      setTimeout(() => {
-        if (stateRef.current.scenario === 'group' && !stateRef.current.groupFeedPaused) {
-          setActiveSpeaker('en');
-          void startGroupAutoDiarization(stateRef.current.resolvedEnglishLocale);
-        }
-      }, 150);
-    }
-    return true;
-  };
-
-  const handleRemoveSpeaker = (speakerId: string) => {
-    setEnrolledSpeakers((prev) => prev.filter((s) => s.speakerId !== speakerId));
-    setActiveTalkingSpeakerId((prev) => (prev === speakerId ? null : prev));
-  };
-
-  const handleToggleGroupFeedPaused = () => {
-    setGroupFeedPaused((prev) => {
-      const next = !prev;
-      if (next) {
-        // Release MediaStream tracks immediately on Pause so iOS Safari never locks the mic
-        const wasActive =
-          Boolean(groupRecorderRef.current?.isRunning()) ||
-          Boolean(audioPipelineRef.current?.isRunning());
-        groupWasListeningBeforePauseRef.current = wasActive;
-        groupRecorderRef.current?.stop();
-        audioPipelineRef.current?.stop();
-        setDiarizingChunk(false);
-        setActiveSpeaker(null);
-        setStatus('paused');
-      } else if (groupWasListeningBeforePauseRef.current) {
-        groupWasListeningBeforePauseRef.current = false;
-        void startGroupAutoDiarization(resolvedEnglishLocale);
-      } else {
-        setStatus('idle');
-      }
-      return next;
-    });
-  };
-
-  const handleToggleGroupListening = () => {
-    const isGroupListening =
-      Boolean(groupRecorderRef.current?.isRunning()) ||
-      Boolean(audioPipelineRef.current?.isRunning()) ||
-      status === 'listening' ||
-      status === 'translating';
-
-    if (isGroupListening) {
-      groupWasListeningBeforePauseRef.current = false;
-      groupChunkerRef.current?.forceFlush('manual');
-      groupRecorderRef.current?.stop();
-      audioPipelineRef.current?.stop();
-      setDiarizingChunk(false);
-      setActiveSpeaker(null);
-      setStatus('idle');
-      return;
-    }
-
-    setNotice(null);
-    setGroupFeedPaused(false);
-    void analyticsService.logEvent({
-      event_type: 'group_start',
-      mode: 'group',
-      tone: mapMexicoToneToUsageTone(tone),
-      user: currentUser,
-    });
-    if (!ttsService.isUnlocked()) {
-      ttsService.unlockAudio(false);
-    }
-    setAudioUnlocked(true);
-    ttsService.stop();
-    audioPipelineRef.current?.stop();
-    groupRecorderRef.current?.stop();
-    groupChunkerRef.current?.reset(false);
-    setActiveSpeaker('en');
-
-    if (diarizationMode === 'auto' && online && GroupAudioRecorder.isSupported()) {
-      void startGroupAutoDiarization(resolvedEnglishLocale);
-    } else {
-      const started = audioPipelineRef.current?.start(resolvedEnglishLocale);
-      if (!started) setActiveSpeaker(null);
-    }
-  };
-
-  const stopPartySessionCleanly = () => {
-    partyRecorderRef.current?.stop();
-    partySessionAbortRef.current?.abort();
-    partySessionAbortRef.current = null;
-    if (partyStallTimerRef.current) {
-      clearTimeout(partyStallTimerRef.current);
-      partyStallTimerRef.current = null;
-    }
-    partyPendingMapRef.current.clear();
-    partyInFlightCountRef.current = 0;
-    setPartyListening(false);
-    setPartyProcessing(false);
-    setPartyInstrumental(false);
-    setPartyStatusHint(null);
-    setStatus('idle');
-  };
-
-  const drainOrderedPartyResponses = () => {
-    if (partyStallTimerRef.current) {
-      clearTimeout(partyStallTimerRef.current);
-      partyStallTimerRef.current = null;
-    }
-
-    const pending = partyPendingMapRef.current;
-    while (pending.has(partyNextSeqRef.current)) {
-      const seq = partyNextSeqRef.current;
-      const res = pending.get(seq)!;
-      pending.delete(seq);
-      partyNextSeqRef.current += 1;
-
-      if (res.status === 'aborted') continue;
-
-      if (res.status === 'unavailable') {
-        stopPartySessionCleanly();
-        setPartyStatusHint('Requires live Vercel backend (/api/party-lyrics)');
-        return;
-      }
-
-      if (res.status === 'transient_error') {
-        setPartyStatusHint(res.message);
-        continue;
-      }
-
-      setPartyStatusHint(null);
-      setLastLatencyMs(res.latencyMs);
-
-      if (res.songTitle || res.artist) {
-        setPartyNowPlaying((prev) => ({
-          artist: res.artist || prev?.artist,
-          songTitle: res.songTitle || prev?.songTitle,
-        }));
-      }
-
-      if (!res.detected || res.lines.length === 0) {
-        setPartyInstrumental(true);
-        partyVerseGroupRef.current += 1;
-        continue;
-      }
-
-      setPartyInstrumental(false);
-      const deduped = dedupeBoundaryLines(partyEntriesRef.current, res.lines);
-      if (deduped.length === 0) continue;
-
-      const now = Date.now();
-      const lastEntry = partyEntriesRef.current[partyEntriesRef.current.length - 1];
-      if (lastEntry && now - lastEntry.timestamp > 14_000) {
-        partyVerseGroupRef.current += 1;
-      }
-      const verseGroup = partyVerseGroupRef.current;
-
-      const nextLines: PartyLyricEntry[] = deduped.map((line, idx) => ({
-        id: `pty-${seq}-${idx}-${now}`,
-        seq,
-        verseGroup,
-        timestamp: now + idx,
-        original: line.original,
-        translated: line.translated,
-        sameLanguage: res.sameLanguage,
-        sourceLang: res.sourceLang,
-      }));
-      setPartyEntries((prev) => [...prev, ...nextLines].slice(-120));
-    }
-
-    // If a later seq arrived early while an earlier seq is still slow, guard against infinite stall
-    if (pending.size > 0) {
-      partyStallTimerRef.current = setTimeout(() => {
-        partyStallTimerRef.current = null;
-        const keys = [...partyPendingMapRef.current.keys()].sort((a, b) => a - b);
-        if (keys.length > 0 && keys[0] > partyNextSeqRef.current) {
-          partyNextSeqRef.current = keys[0];
-          drainOrderedPartyResponses();
-        }
-      }, 1800);
-    }
-  };
-
-  const handleTogglePartyListening = async () => {
-    if (partyListening || partyRecorderRef.current?.isRunning()) {
-      stopPartySessionCleanly();
-      return;
-    }
-
-    setNotice(null);
-    setPartyStatusHint(null);
-    setPartyInstrumental(false);
-    ttsService.stop();
-    audioPipelineRef.current?.stop();
-    groupRecorderRef.current?.stop();
-    partyRecorderRef.current?.stop();
-    partySessionAbortRef.current?.abort();
-
-    if (!PartyVocalRecorder.isSupported()) {
-      setPartyStatusHint('Microphone recording unavailable in this browser');
-      return;
-    }
-
-    const sessionAbort = new AbortController();
-    partySessionAbortRef.current = sessionAbort;
-    partyPendingMapRef.current.clear();
-    partyNextSeqRef.current = 1;
-    partyInFlightCountRef.current = 0;
-
-    const recorder = new PartyVocalRecorder({
-      onInstrumentalBeat: () => {
-        if (stateRef.current.scenario !== 'party') return;
-        setPartyInstrumental(true);
-        partyVerseGroupRef.current += 1;
-      },
-      onPhraseReady: ({ seq, base64, mimeType }) => {
-        if (stateRef.current.scenario !== 'party' || sessionAbort.signal.aborted) return;
-
-        partyInFlightCountRef.current += 1;
-        setPartyProcessing(true);
-
-        const known = partyNowPlayingRef.current;
-        const previousLines = partyEntriesRef.current
-          .slice(-2)
-          .map((e) => e.original)
-          .filter(Boolean);
-
-        void analyzePartyLyrics({
-          audioBase64: base64,
-          mimeType,
-          targetLang: partyTargetLangRef.current,
-          currentSong:
-            known?.songTitle || known?.artist
-              ? { title: known.songTitle, artist: known.artist }
-              : null,
-          previousLines,
-          signal: sessionAbort.signal,
-        })
-          .then((outcome) => {
-            if (sessionAbort.signal.aborted) return;
-            partyPendingMapRef.current.set(seq, outcome);
-            drainOrderedPartyResponses();
-          })
-          .finally(() => {
-            partyInFlightCountRef.current = Math.max(0, partyInFlightCountRef.current - 1);
-            if (partyInFlightCountRef.current === 0) {
-              setPartyProcessing(false);
-            }
-          });
-      },
-      onError: () => {
-        stopPartySessionCleanly();
-        setPartyStatusHint('Allow microphone access to listen to music');
-      },
-    });
-
-    partyRecorderRef.current = recorder;
-    const started = await recorder.start();
-    if (started) {
-      setPartyListening(true);
-      setStatus('listening');
-      void analyticsService.logEvent({
-        event_type: 'party_start',
-        mode: 'party',
-        user: currentUser,
-      });
-    } else {
-      stopPartySessionCleanly();
-    }
-  };
-
-  const startGroupAutoDiarization = async (fallbackLocale: LocaleCode) => {
-    groupRecorderRef.current?.stop();
-    const recorder = new GroupAudioRecorder(
-      {
-        onSegmentReady: (audioBase64, mimeType) => {
-          diarizeQueueRef.current = diarizeQueueRef.current.then(async () => {
-            const cur = stateRef.current;
-            if (cur.appMode !== 'face_to_face' || cur.scenario !== 'group' || cur.groupFeedPaused) {
-              return;
-            }
-            if (Date.now() < diarizeBackoffUntilRef.current) {
-              return;
-            }
-            setDiarizingChunk(true);
-            setGroupStage('uploading');
-            try {
-              const stageTimer = setTimeout(() => {
-                setGroupStage((prev) => (prev === 'uploading' ? 'translating' : prev));
-              }, 280);
-              const res = await diarizeGroupSegment({
-                audioBase64,
-                mimeType,
-                targetLang: cur.resolvedEnglishLocale,
-                autoDetectLanguage: true,
-                enrolledSpeakers: enrolledSpeakersRef.current,
-                accent: cur.resolvedEnglishLocale,
-                tone: cur.tone,
-                timeoutMs: 12_000,
-              });
-              clearTimeout(stageTimer);
-
-              if (res.status === 'unavailable') {
-                // /api/group-diarize unavailable (local Vite dev / unconfigured) — gracefully fall back to Web Speech STT
-                setDiarizationMode('manual_fallback');
-                recorder.stop();
-                audioPipelineRef.current?.start(fallbackLocale);
-                return;
-              }
-
-              if (res.status === 'transient_error') {
-                // Exponential backoff on 429 rate limits; keep MediaRecorder rolling continuously
-                if (res.rateLimited) {
-                  diarizeBackoffStepRef.current = Math.min(3, diarizeBackoffStepRef.current + 1);
-                  const waitMs = 7000 * Math.pow(2, diarizeBackoffStepRef.current - 1);
-                  diarizeBackoffUntilRef.current = Date.now() + waitMs;
-                }
-                setDiarizeRetryHint(res.message);
-                return;
-              }
-
-              diarizeBackoffUntilRef.current = 0;
-              diarizeBackoffStepRef.current = 0;
-              setDiarizeRetryHint(null);
-              setLastLatencyMs(res.latencyMs);
-              setLastAdapter('gemini');
-
-              if (res.turns.length > 0) {
-                const now = Date.now();
-                const mapped: TranscriptTurn[] = res.turns.map((t, idx) => {
-                  const isSpanishSource = t.language.toLowerCase().startsWith('es');
-                  const sourceLoc: LocaleCode = isSpanishSource
-                    ? 'es-MX'
-                    : cur.resolvedEnglishLocale;
-                  const targetLoc: LocaleCode = isSpanishSource
-                    ? cur.resolvedEnglishLocale
-                    : 'es-MX';
-                  return {
-                    id: `grp-${now}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
-                    timestamp: now + idx,
-                    corridor: 'mexico',
-                    speaker: isSpanishSource ? 'local' : 'en',
-                    sourceLocale: sourceLoc,
-                    targetLocale: targetLoc,
-                    sourceText: t.originalText,
-                    translatedText: t.translatedText,
-                    adapter: 'gemini',
-                    latencyMs: res.latencyMs,
-                    tone: cur.tone,
-                    groupSpeaker: t.speakerId as GroupSpeakerId,
-                    speakerLabel: t.speakerLabel,
-                    overlap: t.overlap,
-                    unclear: t.unclear,
-                  };
-                });
-
-                const lastActive = mapped[mapped.length - 1];
-                if (lastActive) {
-                  setActiveTalkingSpeakerId(
-                    String(lastActive.groupSpeaker ?? lastActive.speakerLabel ?? '')
-                  );
-                }
-
-                setGroupTurns((prev) => [...prev, ...mapped].slice(-300));
-                setClearedGroupBackup(null);
-                setTurns((prev) => {
-                  const next = [...[...mapped].reverse(), ...prev].slice(0, 50);
-                  persistHistory(next);
-                  return next;
-                });
-
-                if (cur.currentUser) {
-                  authService.recordTranslationActivity(cur.currentUser.id);
-                }
-
-                if (cur.groupAudioEnabled) {
-                  for (const turn of mapped) {
-                    if (!turn.unclear && turn.translatedText) {
-                      speakText(
-                        turn.translatedText,
-                        turn.targetLocale,
-                        false,
-                        undefined,
-                        cur.settings.ttsRate
-                      );
-                    }
-                  }
-                }
-              }
-            } finally {
-              setDiarizingChunk(false);
-              setGroupStage(groupRecorderRef.current?.isRunning() ? 'listening' : 'ready');
-            }
-          });
-        },
-        onError: () => {
-          setDiarizationMode('manual_fallback');
-          audioPipelineRef.current?.start(fallbackLocale);
-        },
-      },
-      7000
-    );
-
-    groupRecorderRef.current = recorder;
-    const ok = await recorder.start();
-    if (ok) {
-      setStatus('listening');
-      setGroupStage('listening');
-    } else {
-      setGroupStage('ready');
-      setDiarizationMode('manual_fallback');
-      const sttOk = audioPipelineRef.current?.start(fallbackLocale);
-      if (!sttOk) setActiveSpeaker(null);
-    }
+    setAppMode(nextMode);
   };
 
   const handleToggleCallerMic = () => {
@@ -1684,7 +981,7 @@ export function App(): React.ReactElement {
     setAudioUnlocked(true);
     ttsService.stop();
     audioPipelineRef.current?.stop();
-    setPhoneDirection('es_to_en');
+    setPhoneDirection('hi_to_en');
     committedBufferRef.current = '';
     interimTextRef.current = '';
     setCommittedBuffer('');
@@ -1692,7 +989,7 @@ export function App(): React.ReactElement {
     bufferSpeakerRef.current = 'local';
     setBufferSpeaker('local');
     setActiveSpeaker('local');
-    const started = audioPipelineRef.current?.start('es-MX');
+    const started = audioPipelineRef.current?.start('hi-IN');
     if (!started) setActiveSpeaker(null);
   };
 
@@ -1728,7 +1025,7 @@ export function App(): React.ReactElement {
     setAudioUnlocked(true);
     ttsService.stop();
     audioPipelineRef.current?.stop();
-    setPhoneDirection('en_to_es');
+    setPhoneDirection('en_to_hi');
     committedBufferRef.current = '';
     interimTextRef.current = '';
     setCommittedBuffer('');
@@ -1740,7 +1037,7 @@ export function App(): React.ReactElement {
     if (!started) setActiveSpeaker(null);
   };
 
-  const handleTogglePhoneUnifiedMic = (dir: 'auto' | 'es_to_en' | 'en_to_es') => {
+  const handleTogglePhoneUnifiedMic = (dir: PhoneDirection) => {
     const isPhoneListening =
       status === 'listening' || status === 'echo_guard' || Boolean(audioPipelineRef.current?.isRunning());
 
@@ -1755,7 +1052,7 @@ export function App(): React.ReactElement {
       const capturedGender = detectedGenderRef.current;
       audioPipelineRef.current?.stop();
       setActiveSpeaker(null);
-      if (dir === 'en_to_es' && combined) {
+      if (dir === 'en_to_hi' && combined) {
         clearSpeechBuffer();
         void executeTranslation(combined, {
           speakerOverride: 'en',
@@ -1782,8 +1079,8 @@ export function App(): React.ReactElement {
     audioPipelineRef.current?.stop();
     clearSpeechBuffer();
 
-    const speakerSide: SpeakerSide = dir === 'en_to_es' ? 'en' : 'local';
-    const sttLocale: LocaleCode = dir === 'en_to_es' ? resolvedEnglishLocale : 'es-MX';
+    const speakerSide: SpeakerSide = dir === 'en_to_hi' ? 'en' : 'local';
+    const sttLocale: LocaleCode = dir === 'en_to_hi' ? resolvedEnglishLocale : 'hi-IN';
     bufferSpeakerRef.current = speakerSide;
     setBufferSpeaker(speakerSide);
     setActiveSpeaker(speakerSide);
@@ -1818,10 +1115,7 @@ export function App(): React.ReactElement {
     });
   };
 
-  const handleTranslateTypedInCall = async (
-    text: string,
-    direction: 'auto' | 'es_to_en' | 'en_to_es'
-  ) => {
+  const handleTranslateTypedInCall = async (text: string, direction: PhoneDirection) => {
     const cleaned = text.trim();
     if (!cleaned || isTranslating) return;
     if (!ttsService.isUnlocked()) {
@@ -1830,16 +1124,16 @@ export function App(): React.ReactElement {
     setAudioUnlocked(true);
     const isAuto = direction === 'auto';
     await executeTranslation(cleaned, {
-      speakerOverride: isAuto ? null : direction === 'en_to_es' ? 'en' : 'local',
+      speakerOverride: isAuto ? null : direction === 'en_to_hi' ? 'en' : 'local',
       autoDetect: isAuto,
       skipAutoSpeak: false,
     });
   };
 
-  const handleSpeakSpanishPhoneReply = (text: string) => {
+  const handleSpeakHindiPhoneReply = (text: string) => {
     ttsService.unlockAudio(false);
     setAudioUnlocked(true);
-    speakText(text, 'es-MX', true, undefined, settings.ttsRate);
+    speakText(text, 'hi-IN', true, undefined, settings.ttsRate);
   };
 
   const handleUploadAudio = async (file: File) => {
@@ -1851,7 +1145,7 @@ export function App(): React.ReactElement {
         apiKey: isMasterAdmin ? settings.geminiApiKey : '',
         model: settings.geminiModel,
         englishLocale: resolvedEnglishLocale,
-        tone,
+        tone: 'casual',
       });
       setAudioResult(result);
     } catch (err) {
@@ -1874,17 +1168,7 @@ export function App(): React.ReactElement {
       (status === 'listening' || status === 'translating' || status === 'echo_guard');
 
     if (isSameActive) {
-      if (scenario === 'group') {
-        groupChunkerRef.current?.forceFlush('manual');
-        groupRecorderRef.current?.stop();
-        audioPipelineRef.current?.stop();
-        setDiarizingChunk(false);
-        setActiveSpeaker(null);
-        setStatus('idle');
-      } else if (scenario === 'market') {
-        // Market mode: stopping mic immediately translates & displays on the flash-card
-        void handleTranslateBufferNow();
-      } else if (settings.autoTranslateOnPause) {
+      if (settings.autoTranslateOnPause) {
         chunkerRef.current?.forceFlush('manual');
         audioPipelineRef.current?.stop();
         setActiveSpeaker(null);
@@ -1904,7 +1188,6 @@ export function App(): React.ReactElement {
     ttsService.stop();
     audioPipelineRef.current?.stop();
     chunkerRef.current?.reset(false);
-    groupChunkerRef.current?.reset(false);
 
     if (bufferSpeakerRef.current !== speaker) {
       committedBufferRef.current = '';
@@ -1916,20 +1199,7 @@ export function App(): React.ReactElement {
     }
     setActiveSpeaker(speaker);
 
-    const locale: LocaleCode = speaker === 'en' ? resolvedEnglishLocale : 'es-MX';
-
-    // Group Mode: use rolling MediaRecorder -> /api/group-diarize when available,
-    // gracefully falling back to Web Speech STT + manual S1/S2/S3/Me pills otherwise.
-    if (
-      appMode === 'face_to_face' &&
-      scenario === 'group' &&
-      diarizationMode === 'auto' &&
-      online &&
-      GroupAudioRecorder.isSupported()
-    ) {
-      void startGroupAutoDiarization(locale);
-      return;
-    }
+    const locale: LocaleCode = speaker === 'en' ? resolvedEnglishLocale : 'hi-IN';
 
     const started = audioPipelineRef.current?.start(locale);
     if (!started) {
@@ -1974,10 +1244,8 @@ export function App(): React.ReactElement {
   const submitOneToOneAudioBlob = async (
     blob: Blob,
     params: {
-      direction: 'auto' | 'en_to_es' | 'es_to_en';
+      direction: 'auto' | 'en_to_hi' | 'hi_to_en';
       englishLocale: EnglishLocale;
-      tone: MexicoTone;
-      subMode: 'chat' | 'quick';
     }
   ) => {
     const cur = stateRef.current;
@@ -1994,7 +1262,7 @@ export function App(): React.ReactElement {
       const data = await translationService.translateLiveAudioBlob(blob, {
         direction: params.direction,
         englishLocale: params.englishLocale,
-        tone: params.tone,
+        tone: 'casual',
         timeoutMs: 25_000,
       });
       clearTimeout(stageTimer);
@@ -2012,7 +1280,7 @@ export function App(): React.ReactElement {
       const turn: TranscriptTurn = {
         id: `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         timestamp: Date.now(),
-        corridor: 'mexico',
+        corridor: 'family',
         speaker: data.speaker,
         sourceLocale: data.detectedSourceLocale,
         targetLocale: data.resolvedTargetLocale,
@@ -2020,7 +1288,7 @@ export function App(): React.ReactElement {
         translatedText: data.translatedText,
         adapter: 'gemini',
         latencyMs: data.latencyMs,
-        tone: params.tone,
+        dialect: 'hindi_chhattisgarhi',
         detectedVoiceGender: data.detectedVoiceGender,
         spokenVoiceGender: voiceSelection.matchedGender,
         spokenVoiceName: voiceSelection.voice?.name,
@@ -2042,14 +1310,13 @@ export function App(): React.ReactElement {
         persistHistory(next);
         return next;
       });
-      setActiveOutputBySubMode((prev) => ({ ...prev, [params.subMode]: turn }));
+      setActiveOutputBySubMode((prev) => ({ ...prev, chat: turn }));
       if (cur.currentUser) {
         authService.recordTranslationActivity(cur.currentUser.id);
       }
       void analyticsService.logEvent({
         event_type: 'translate_1to1',
-        mode: params.subMode,
-        tone: mapMexicoToneToUsageTone(params.tone),
+        mode: 'chat',
         user: cur.currentUser,
       });
 
@@ -2078,7 +1345,7 @@ export function App(): React.ReactElement {
         setRetryAudioPayload(null);
         setPipelineStage('ready');
         setStatus('idle');
-        const fallbackSide: SpeakerSide = params.direction === 'es_to_en' ? 'local' : 'en';
+        const fallbackSide: SpeakerSide = params.direction === 'hi_to_en' ? 'local' : 'en';
         handleSpeakButton(fallbackSide);
         return;
       }
@@ -2086,8 +1353,7 @@ export function App(): React.ReactElement {
       setRetryAudioPayload({ blob, ...params });
       void analyticsService.logEvent({
         event_type: 'translate_error',
-        mode: params.subMode,
-        tone: mapMexicoToneToUsageTone(params.tone),
+        mode: 'chat',
         user: cur.currentUser,
       });
       setNotice({
@@ -2108,8 +1374,6 @@ export function App(): React.ReactElement {
     if (!recorder || !recorder.isRunning()) return;
 
     const cur = stateRef.current;
-    const effectiveTone: MexicoTone =
-      cur.appMode === 'face_to_face' && cur.scenario === 'market' ? 'direct' : cur.tone;
     const dir = oneToOneDirection;
 
     const rec = await recorder.stop();
@@ -2131,8 +1395,6 @@ export function App(): React.ReactElement {
     await submitOneToOneAudioBlob(rec.blob, {
       direction: dir,
       englishLocale: cur.resolvedEnglishLocale,
-      tone: effectiveTone,
-      subMode: cur.scenario === 'market' ? 'quick' : 'chat',
     });
   };
 
@@ -2190,7 +1452,7 @@ export function App(): React.ReactElement {
     }
 
     // Graceful Web Speech fallback (offline or local Vite preview without serverless API)
-    const fallbackSide: SpeakerSide = oneToOneDirection === 'es_to_en' ? 'local' : 'en';
+    const fallbackSide: SpeakerSide = oneToOneDirection === 'hi_to_en' ? 'local' : 'en';
     handleSpeakButton(fallbackSide);
   };
 
@@ -2224,9 +1486,8 @@ export function App(): React.ReactElement {
 
   const handleClearHistory = () => {
     setTurns([]);
-    setGroupTurns([]);
     setPhoneTurns([]);
-    setActiveOutputBySubMode({ chat: null, quick: null, phone: null });
+    setActiveOutputBySubMode({ chat: null, phone: null });
     try {
       if (currentUser) {
         window.localStorage.removeItem(`${USER_HISTORY_PREFIX}${currentUser.id}`);
@@ -2235,7 +1496,6 @@ export function App(): React.ReactElement {
       // ignore storage errors
     }
     chunkerRef.current?.reset(true);
-    groupChunkerRef.current?.reset(true);
   };
 
   const handleTestKey = async () => {
@@ -2259,48 +1519,12 @@ export function App(): React.ReactElement {
     setOpenSheet('none');
   };
 
-  const handleTapMarketPill = (pill: MarketQuickPill) => {
-    ttsService.unlockAudio(false);
-    setAudioUnlocked(true);
-    const selection = speakText(pill.es, 'es-MX', true, undefined, settings.ttsRate);
-    const turn: TranscriptTurn = {
-      id: `mkt-${Date.now()}`,
-      timestamp: Date.now(),
-      corridor: 'mexico',
-      speaker: 'en',
-      sourceLocale: resolvedEnglishLocale,
-      targetLocale: 'es-MX',
-      sourceText: pill.en,
-      translatedText: pill.es,
-      adapter: 'phrasebook',
-      latencyMs: 1,
-      tone: 'direct',
-      spokenVoiceGender: selection.matchedGender,
-      spokenVoiceName: selection.voice?.name,
-      spokenRate: settings.ttsRate,
-    };
-    setLastAdapter('phrasebook');
-    setLastLatencyMs(1);
-    setActiveOutputBySubMode((prev) => ({ ...prev, quick: turn }));
-    void analyticsService.logEvent({
-      event_type: 'translate_1to1',
-      mode: 'quick',
-      tone: 'direct',
-      user: currentUser,
-    });
-    setTurns((prev) => {
-      const next = [turn, ...prev].slice(0, 50);
-      persistHistory(next);
-      return next;
-    });
-  };
-
   const handleOpenAdmin = () => {
     window.location.hash = '#admin';
     setIsAdminRoute(true);
   };
 
-  // Hidden 5-quick-tap gesture on VBridge logo to open Admin enrollment without exposing any visible link
+  // Hidden 5-quick-tap gesture on VBridge Family logo to open Admin enrollment without exposing any visible link
   const handleLogoTap = () => {
     const now = Date.now();
     const recent = logoTapTimestampsRef.current.filter((ts) => now - ts < 2200);
@@ -2317,9 +1541,6 @@ export function App(): React.ReactElement {
     const handlePageHide = () => {
       audioPipelineRef.current?.stop();
       liveMicRecorderRef.current?.cancel();
-      groupRecorderRef.current?.stop();
-      partyRecorderRef.current?.stop();
-      partySessionAbortRef.current?.abort();
       ttsService.stop();
     };
     const handleVisibility = () => {
@@ -2358,16 +1579,9 @@ export function App(): React.ReactElement {
   const wipeSessionWorkspace = (nextUser: AuthUser | null) => {
     resetActiveCapture();
     chunkerRef.current?.reset(true);
-    groupChunkerRef.current?.reset(true);
     setTurns(loadUserHistory(nextUser));
-    setActiveOutputBySubMode({ chat: null, quick: null, phone: null });
+    setActiveOutputBySubMode({ chat: null, phone: null });
     setPhoneTurns([]);
-    setGroupTurns([]);
-    setClearedGroupBackup(null);
-    setEnrolledSpeakers([]);
-    setActiveTalkingSpeakerId(null);
-    setPartyEntries([]);
-    setPartyNowPlaying(null);
     setAudioResult(null);
     setAudioError(null);
     setTypedInput('');
@@ -2380,7 +1594,6 @@ export function App(): React.ReactElement {
     setOpenSheet('none');
     setSettingsOpen(false);
     setAppMode('face_to_face');
-    setScenario('one_to_one');
   };
 
   const handleAuthenticated = (user: AuthUser) => {
@@ -2406,27 +1619,25 @@ export function App(): React.ReactElement {
   };
 
   const latestTurn = activeOutputBySubMode.chat;
-  const quickTurn = activeOutputBySubMode.quick;
   const isListeningEn =
     activeSpeaker === 'en' && (status === 'listening' || status === 'echo_guard');
-  const isListeningEs =
+  const isListeningHi =
     activeSpeaker === 'local' && (status === 'listening' || status === 'echo_guard');
-  const isListeningAny = isListeningEn || isListeningEs;
+  const isListeningAny = isListeningEn || isListeningHi;
   const fullBufferedText = `${committedBuffer} ${interimText}`.replace(/\s+/g, ' ').trim();
   const bufferedWordCount = fullBufferedText ? fullBufferedText.split(/\s+/).length : 0;
   const showBufferOverlay =
     appMode === 'face_to_face' &&
-    scenario !== 'group' &&
     !settings.autoTranslateOnPause &&
     (isListeningAny || fullBufferedText.length > 0);
   const bufferLangLabel =
     (bufferSpeaker ?? activeSpeaker) === 'local'
-      ? 'es-MX'
+      ? 'hi-IN / CG'
       : resolvedEnglishLocale;
 
   const filteredPhrases = useMemo(
     () =>
-      MEXICO_PHRASEBOOK.filter(
+      FAMILY_PHRASEBOOK.filter(
         (p) => phraseCategory === 'All' || p.category === phraseCategory
       ),
     [phraseCategory]
@@ -2448,8 +1659,8 @@ export function App(): React.ReactElement {
     [resolvedEnglishLocale, settings.preferredVoices, voices]
   );
 
-  const bestEsVoice = useMemo(
-    () => ttsService.pickBestVoice('es-MX', settings.preferredVoices['es-MX']),
+  const bestHiVoice = useMemo(
+    () => ttsService.pickBestVoice('hi-IN', settings.preferredVoices['hi-IN']),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [settings.preferredVoices, voices]
   );
@@ -2523,16 +1734,16 @@ export function App(): React.ReactElement {
           onClick={handleLogoTap}
         >
           <img src="/icon.svg" alt="" className="w-7 h-7 rounded-lg shrink-0" />
-          <h1 className="text-base font-extrabold tracking-tight truncate leading-none">
-            VBridge
+          <h1 className="text-sm sm:text-base font-extrabold tracking-tight truncate leading-none">
+            VBridge Family
           </h1>
-          <span className="text-[10px] font-semibold vb-text-muted truncate hidden sm:inline">
+          <span className="text-[10px] font-semibold vb-text-muted truncate hidden sm:inline font-devanagari leading-relaxed">
             {t.app.subtitle}
           </span>
         </div>
 
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-          {/* Compact EN | ES UI Language Toggle */}
+          {/* Compact EN | हिंदी UI Language Toggle */}
           <div
             role="group"
             aria-label="Interface language"
@@ -2540,9 +1751,9 @@ export function App(): React.ReactElement {
           >
             {(
               [
-                { value: 'en', label: 'EN' },
-                { value: 'es', label: 'ES' },
-              ] as Array<{ value: UiLanguage; label: string }>
+                { value: 'en', label: 'EN', isDevanagari: false },
+                { value: 'hi', label: 'हिंदी', isDevanagari: true },
+              ] as Array<{ value: UiLanguage; label: string; isDevanagari: boolean }>
             ).map((opt) => {
               const active = uiLang === opt.value;
               return (
@@ -2551,7 +1762,9 @@ export function App(): React.ReactElement {
                   type="button"
                   aria-pressed={active}
                   onClick={() => setUiLang(opt.value)}
-                  className={`h-7 px-1.5 sm:px-2 rounded-lg text-[10.5px] font-extrabold transition cursor-pointer ${
+                  className={`h-7 px-2 sm:px-2.5 rounded-lg text-[11px] font-extrabold transition cursor-pointer inline-flex items-center justify-center ${
+                    opt.isDevanagari ? 'font-devanagari leading-relaxed' : ''
+                  } ${
                     active
                       ? 'bg-teal-500 text-slate-950 shadow-sm'
                       : 'vb-text-secondary hover:text-teal-300'
@@ -2612,103 +1825,66 @@ export function App(): React.ReactElement {
       </header>
 
       {/* =================================================================
-          ROW 2: SLIM MODE & TONE STRIP (h-8)
+          ROW 2: CALM ZERO-FRICTION FAMILY MODE STRIP (h-8)
          ================================================================= */}
-      <div className="h-8 shrink-0 flex items-center justify-between gap-1 min-w-0 w-full max-w-full">
-        {/* Left: 3-Way Balanced Scenario Segmented Pill (1:1 | Group | Party) */}
+      <div className="h-8 shrink-0 flex items-center justify-between gap-1.5 min-w-0 w-full max-w-full">
+        {/* Left: Calm 2-Way Mode Toggle (1:1 Chat | Phone) */}
         <div
           role="tablist"
-          aria-label="Scenario mode"
+          aria-label="Family mode"
           className="inline-flex items-center p-0.5 rounded-lg vb-subtle shrink-0 h-8"
         >
-          {(
-            [
-              { id: 'one_to_one', label: t.tabs.oneToOne },
-              { id: 'group', label: t.tabs.group },
-              { id: 'party', label: t.tabs.party },
-            ] as const
-          ).map((item) => {
-            const active =
-              item.id === 'one_to_one'
-                ? appMode === 'phone_call' ||
-                  (appMode === 'face_to_face' &&
-                    (scenario === 'one_to_one' || scenario === 'market'))
-                : appMode === 'face_to_face' && scenario === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => handleSelectScenario(item.id)}
-                className={`h-7 px-2.5 sm:px-3 rounded-md text-[11px] sm:text-xs font-bold cursor-pointer ${
-                  active
-                    ? item.id === 'group'
-                      ? 'bg-indigo-500 text-white shadow-sm'
-                      : item.id === 'party'
-                        ? 'bg-gradient-to-r from-teal-500 to-indigo-500 text-white shadow-sm'
-                        : 'bg-teal-500 text-slate-950 shadow-sm'
-                    : 'vb-text-secondary hover:text-teal-300'
-                }`}
-              >
-                {item.label}
-              </button>
-            );
-          })}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={appMode === 'face_to_face'}
+            onClick={() => handleSelectFamilyMode('face_to_face')}
+            className={`h-7 px-2.5 sm:px-3 rounded-md text-[11px] sm:text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+              uiLang === 'hi' ? 'font-devanagari leading-relaxed' : ''
+            } ${
+              appMode === 'face_to_face'
+                ? 'bg-teal-500 text-slate-950 shadow-sm'
+                : 'vb-text-secondary hover:text-teal-300'
+            }`}
+          >
+            <Mic className="w-3 h-3 shrink-0" />
+            <span>{t.tabs.oneToOne}</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={appMode === 'phone_call'}
+            onClick={() => handleSelectFamilyMode('phone_call')}
+            className={`h-7 px-2.5 sm:px-3 rounded-md text-[11px] sm:text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+              uiLang === 'hi' ? 'font-devanagari leading-relaxed' : ''
+            } ${
+              appMode === 'phone_call'
+                ? 'bg-indigo-500 text-white shadow-sm'
+                : 'vb-text-secondary hover:text-indigo-300'
+            }`}
+          >
+            <Phone className="w-3 h-3 shrink-0" />
+            <span>{t.tabs.phone}</span>
+          </button>
         </div>
 
-        {/* Right: Context-Aware Tú | Usted + Mini Accent Dropdown (zero layout shift) */}
+        {/* Right: Warm Family Tone Badge + Compact Accent Selector (defaults en-AU) */}
         <div className="flex items-center gap-1 min-w-0 shrink">
-          {(() => {
-            const toneRelevant =
-              !(appMode === 'face_to_face' && scenario === 'party') &&
-              !(appMode === 'phone_call' && uiLang === 'es');
-            return (
-              <div
-                role="group"
-                aria-label="Spanish register"
-                aria-disabled={!toneRelevant}
-                data-tone-relevant={toneRelevant ? 'true' : 'false'}
-                className={`inline-flex items-center p-0.5 rounded-lg vb-subtle shrink-0 h-8 transition-opacity ${
-                  toneRelevant ? 'opacity-100' : 'opacity-30 pointer-events-none select-none'
-                }`}
-              >
-                <button
-                  type="button"
-                  disabled={!toneRelevant}
-                  onClick={() => setTone('casual')}
-                  aria-pressed={tone === 'casual'}
-                  className={`h-7 px-1.5 sm:px-2 rounded-md text-[10.5px] sm:text-[11px] font-bold cursor-pointer ${
-                    tone === 'casual'
-                      ? 'bg-amber-500 text-slate-950'
-                      : 'vb-text-secondary hover:text-amber-300'
-                  }`}
-                >
-                  Tú
-                </button>
-                <button
-                  type="button"
-                  disabled={!toneRelevant}
-                  onClick={() => setTone('formal')}
-                  aria-pressed={tone === 'formal'}
-                  className={`h-7 px-2 rounded-md text-[11px] font-bold cursor-pointer ${
-                    tone === 'formal'
-                      ? 'bg-amber-500 text-slate-950'
-                      : 'vb-text-secondary hover:text-amber-300'
-                  }`}
-                >
-                  Usted
-                </button>
-              </div>
-            );
-          })()}
+          <span
+            title="Warm, affectionate Family tone active (en-AU ↔ hi-IN / CG)"
+            className="hidden xs:inline-flex items-center gap-1 h-8 px-2 rounded-lg bg-amber-500/12 border border-amber-400/30 text-amber-300 text-[10.5px] font-bold shrink-0"
+          >
+            <Heart className="w-3 h-3 shrink-0 fill-amber-400/30" />
+            <span className="truncate">{uiLang === 'hi' ? 'परिवार' : 'Family'}</span>
+          </span>
 
           <CustomDropdown<EnglishAccent>
             value={settings.englishAccent}
             options={accentDropdownOptions}
             onChange={(accent) => updateSettings({ englishAccent: accent })}
             mini
-            className="w-[106px] sm:w-[155px] shrink-0"
+            className="w-[106px] sm:w-[150px] shrink-0"
             placeholder="Accent"
           />
         </div>
@@ -2743,8 +1919,6 @@ export function App(): React.ReactElement {
                       void submitOneToOneAudioBlob(audio.blob, {
                         direction: audio.direction,
                         englishLocale: audio.englishLocale,
-                        tone: audio.tone,
-                        subMode: audio.subMode,
                       });
                       return;
                     }
@@ -2787,15 +1961,13 @@ export function App(): React.ReactElement {
       )}
 
       {/* =================================================================
-          ROW 3: FLEXIBLE SCENARIO STAGE (flex-1 min-h-0 flex flex-col)
+          ROW 3: FLEXIBLE FAMILY STAGE (flex-1 min-h-0 flex flex-col)
          ================================================================= */}
       <main className="flex-1 min-h-0 flex flex-col gap-2 overflow-hidden">
         {appMode === 'phone_call' ? (
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
             <PhoneCallView
-              tone={tone}
               englishLocale={resolvedEnglishLocale}
-              onSelectOneToOnePreset={handleSelectOneToOnePreset}
               phoneDirection={phoneDirection}
               onChangePhoneDirection={(next) => {
                 if (audioPipelineRef.current?.isRunning()) {
@@ -2832,7 +2004,7 @@ export function App(): React.ReactElement {
               onTranslateCallerNow={() => void handleTranslateCallerNow()}
               onTranslateTypedInCall={handleTranslateTypedInCall}
               onClearCallerBuffer={clearSpeechBuffer}
-              onSpeakSpanishReply={handleSpeakSpanishPhoneReply}
+              onSpeakHindiReply={handleSpeakHindiPhoneReply}
               onSpeakEnglishText={(text) =>
                 speakText(text, resolvedEnglishLocale, true, detectedGender, settings.ttsRate)
               }
@@ -2850,79 +2022,6 @@ export function App(): React.ReactElement {
               onOpenSettings={() => setSettingsOpen(true)}
             />
           </div>
-        ) : scenario === 'group' ? (
-          <GroupModeStage
-            turns={groupTurns}
-            groupSubMode={groupSubMode}
-            onChangeGroupSubMode={setGroupSubMode}
-            enrolledSpeakers={enrolledSpeakers}
-            activeTalkingSpeakerId={activeTalkingSpeakerId}
-            diarizingChunk={diarizingChunk}
-            groupStage={groupStage}
-            diarizeRetryHint={diarizeRetryHint}
-            onDismissDiarizeHint={() => setDiarizeRetryHint(null)}
-            enrollingPhase={enrollingPhase}
-            enrollingCountdown={enrollingCountdown}
-            enrollError={enrollError}
-            onStartEnrollSample={handleStartEnrollSample}
-            onClearEnrollError={() => setEnrollError(null)}
-            onRemoveSpeaker={handleRemoveSpeaker}
-            onJumpToOneToOne={() => handleSelectScenario('one_to_one')}
-            feedPaused={groupFeedPaused}
-            onToggleFeedPaused={handleToggleGroupFeedPaused}
-            groupAudioEnabled={groupAudioEnabled}
-            onToggleGroupAudio={() => setGroupAudioEnabled((a) => !a)}
-            onClearFeed={handleClearGroupFeed}
-            canUndoClear={clearedGroupBackup !== null}
-            onUndoClear={handleUndoClearGroupFeed}
-            interimText={interimText}
-            status={status}
-            onReplayTurn={(t) =>
-              speakText(t.translatedText, t.targetLocale, true, t.detectedVoiceGender, settings.ttsRate)
-            }
-          />
-        ) : scenario === 'party' ? (
-          <PartyModeStage
-            entries={partyEntries}
-            targetLang={partyTargetLang}
-            onChangeTargetLang={setPartyTargetLang}
-            nowPlaying={partyNowPlaying}
-            isListening={partyListening}
-            isProcessing={partyProcessing}
-            instrumentalBeat={partyInstrumental}
-            statusHint={partyStatusHint}
-            onClear={() => {
-              setPartyEntries([]);
-              setPartyNowPlaying(null);
-              setPartyInstrumental(false);
-              setPartyStatusHint(null);
-            }}
-          />
-        ) : scenario === 'market' ? (
-          <MarketModeStage
-            latestTurn={quickTurn}
-            status={status}
-            cardFlipped={cardFlipped}
-            trimmedLiveSpeech={fullBufferedText.length >= 3 ? fullBufferedText : ''}
-            isTranslating={isTranslating}
-            onSelectPreset={handleSelectOneToOnePreset}
-            onTranslateLiveNow={() => void handleTranslateBufferNow()}
-            onToggleFlip={() => setCardFlipped((f) => !f)}
-            onSpeakLoud={() => {
-              if (quickTurn) {
-                speakText(
-                  quickTurn.translatedText,
-                  quickTurn.targetLocale,
-                  true,
-                  quickTurn.detectedVoiceGender,
-                  settings.ttsRate
-                );
-              } else {
-                speakText('¿Cuánto cuesta?', 'es-MX', true, undefined, settings.ttsRate);
-              }
-            }}
-            onTapMarketPill={handleTapMarketPill}
-          />
         ) : showBufferOverlay ? (
           /* 1:1 MODE — ACTIVE LISTEN-FIRST BUFFER STAGE */
           <section
@@ -2962,7 +2061,11 @@ export function App(): React.ReactElement {
               </button>
             </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto rounded-lg vb-card p-2.5 text-sm sm:text-base font-medium leading-relaxed break-words">
+            <div
+              className={`flex-1 min-h-0 overflow-y-auto rounded-lg vb-card p-2.5 text-sm sm:text-base font-medium leading-relaxed break-words ${
+                DEVANAGARI_RE.test(fullBufferedText) || uiLang === 'hi' ? 'font-devanagari' : ''
+              }`}
+            >
               {fullBufferedText ? (
                 <>
                   <span>{committedBuffer}</span>
@@ -3016,45 +2119,11 @@ export function App(): React.ReactElement {
                 : ''
             } ${cardFlipped ? 'rotate-180' : ''}`}
           >
-            {/* Single compact header row: Chat | Quick preset pill + live status badges */}
+            {/* Single compact header row: live status & corridor badges */}
             <div className="flex items-center justify-between gap-1.5 shrink-0 flex-nowrap overflow-hidden">
               <div className="flex items-center gap-1.5 min-w-0 flex-nowrap overflow-hidden">
-                {/* Symmetrical 3-way preset pill: Chat | Quick | Phone */}
-                <div
-                  role="group"
-                  aria-label="1:1 conversation style"
-                  className="inline-flex items-center p-0.5 rounded-full vb-subtle shrink-0 h-7"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={true}
-                    onClick={() => handleSelectOneToOnePreset('chat')}
-                    className="h-6 px-2.5 rounded-full text-[10.5px] font-extrabold whitespace-nowrap cursor-pointer bg-teal-500 text-slate-950 shadow-sm"
-                  >
-                    {t.oneToOne.chat}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={false}
-                    onClick={() => handleSelectOneToOnePreset('quick')}
-                    className="h-6 px-2.5 rounded-full text-[10.5px] font-extrabold whitespace-nowrap cursor-pointer vb-text-secondary hover:text-amber-300"
-                  >
-                    {t.oneToOne.quick}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={false}
-                    onClick={() => handleSelectOneToOnePreset('phone')}
-                    className="h-6 px-2.5 rounded-full text-[10.5px] font-extrabold whitespace-nowrap cursor-pointer vb-text-secondary hover:text-indigo-300"
-                  >
-                    {t.oneToOne.phone}
-                  </button>
-                </div>
-
                 <span
-                  className={`${
-                    status === 'idle' && latestTurn ? 'hidden sm:inline-flex' : 'inline-flex'
-                  } items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider shrink-0 tabular-nums ${
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider shrink-0 tabular-nums ${
                     status === 'listening'
                       ? 'bg-teal-500/20 text-teal-300 border-teal-400/50'
                       : status === 'translating'
@@ -3088,7 +2157,7 @@ export function App(): React.ReactElement {
                               ? t.oneToOne.echoGuard
                               : latestTurn
                                 ? `${latestTurn.sourceLocale} → ${latestTurn.targetLocale}`
-                                : `${resolvedEnglishLocale} ↔ es-MX`}
+                                : `${resolvedEnglishLocale} ↔ hi-IN / CG`}
                   </span>
                 </span>
 
@@ -3151,7 +2220,9 @@ export function App(): React.ReactElement {
               {streamingText ? (
                 <p
                   data-testid="streaming-output"
-                  className="text-2xl sm:text-3xl font-bold leading-tight break-words"
+                  className={`text-2xl sm:text-3xl font-bold leading-relaxed break-words ${
+                    DEVANAGARI_RE.test(streamingText) ? 'font-devanagari' : ''
+                  }`}
                 >
                   {streamingText}
                   <span
@@ -3160,22 +2231,46 @@ export function App(): React.ReactElement {
                   />
                 </p>
               ) : settings.autoTranslateOnPause && interimText ? (
-                <p className="text-xl font-bold leading-snug break-words opacity-90">
+                <p
+                  className={`text-xl font-bold leading-relaxed break-words opacity-90 ${
+                    DEVANAGARI_RE.test(interimText) ? 'font-devanagari' : ''
+                  }`}
+                >
                   {interimText}
                 </p>
               ) : latestTurn ? (
                 <>
-                  <p className="text-2xl sm:text-3xl font-bold leading-tight break-words">
+                  <p
+                    className={`text-2xl sm:text-3xl font-bold leading-relaxed break-words ${
+                      DEVANAGARI_RE.test(latestTurn.translatedText) ? 'font-devanagari' : ''
+                    }`}
+                  >
                     {latestTurn.translatedText}
                   </p>
-                  <p className="text-xs vb-text-secondary mt-1.5 line-clamp-2 break-words">
+                  <p
+                    className={`text-xs vb-text-secondary mt-1.5 line-clamp-2 leading-relaxed break-words ${
+                      DEVANAGARI_RE.test(latestTurn.sourceText) ? 'font-devanagari' : ''
+                    }`}
+                  >
                     {latestTurn.sourceText}
                   </p>
                 </>
               ) : (
-                <div className="space-y-1">
-                  <p className="text-2xl font-bold leading-tight">{t.oneToOne.readyTitle}</p>
-                  <p className="text-xs vb-text-muted">{t.oneToOne.readyHint}</p>
+                <div className="space-y-1.5">
+                  <p
+                    className={`text-2xl font-bold leading-relaxed ${
+                      uiLang === 'hi' ? 'font-devanagari' : ''
+                    }`}
+                  >
+                    {t.oneToOne.readyTitle}
+                  </p>
+                  <p
+                    className={`text-xs vb-text-muted leading-relaxed max-w-xs mx-auto ${
+                      uiLang === 'hi' ? 'font-devanagari' : ''
+                    }`}
+                  >
+                    {t.oneToOne.readyHint}
+                  </p>
                 </div>
               )}
             </div>
@@ -3241,9 +2336,9 @@ export function App(): React.ReactElement {
       </main>
 
       {/* =================================================================
-          ROW 4: SLIM VOICE & SPEED MICRO-ROW (hidden in Group & Party Modes)
+          ROW 4: SLIM VOICE & SPEED MICRO-ROW (1:1 Chat Mode)
          ================================================================= */}
-      {appMode === 'face_to_face' && scenario !== 'group' && scenario !== 'party' && (
+      {appMode === 'face_to_face' && (
         <div className="h-7 shrink-0 w-full max-w-full min-w-0 overflow-hidden flex items-center justify-between gap-1.5">
           <div
             className="inline-flex items-center gap-1 min-w-0 shrink"
@@ -3310,116 +2405,11 @@ export function App(): React.ReactElement {
       )}
 
       {/* =================================================================
-          ROW 5: PRIMARY MIC CONTROLS
-          - Group Mode: Single full-width Hands-Free "Start Group Listening"
-          - 1:1 & Market: Side-by-side Speak English (Teal) + Hablar Español (Amber)
+          ROW 5: PRIMARY TAP-TO-TALK MIC CONTROL (1:1 Family Chat)
          ================================================================= */}
-      {appMode === 'face_to_face' && scenario === 'group' && (
-        <div className="h-12 shrink-0 w-full max-w-full min-w-0">
-          <div className="relative h-12 w-full min-w-0">
-            {(status === 'listening' || status === 'translating') && (
-              <span
-                aria-hidden="true"
-                className="vb-mic-pulse respect-motion pointer-events-none absolute inset-0 rounded-xl border-2 border-rose-400"
-              />
-            )}
-            <button
-              type="button"
-              onClick={handleToggleGroupListening}
-              aria-pressed={status === 'listening' || status === 'translating'}
-              className={`relative w-full h-12 rounded-xl px-3 flex items-center justify-center gap-2 font-extrabold shadow-md cursor-pointer ${
-                status === 'listening' || status === 'translating'
-                  ? 'bg-rose-600 hover:bg-rose-500 text-white'
-                  : 'bg-teal-500 hover:bg-teal-400 text-slate-950'
-              }`}
-            >
-              {status === 'listening' || status === 'translating' ? (
-                <>
-                  <span
-                    aria-hidden="true"
-                    className="w-2.5 h-2.5 rounded-full bg-white animate-pulse shrink-0"
-                  />
-                  <span className="text-xs sm:text-sm truncate">
-                    {t.group.listeningLiveStop}
-                  </span>
-                  <span className="vb-eq shrink-0 text-white" aria-hidden="true">
-                    <span />
-                    <span />
-                    <span />
-                  </span>
-                </>
-              ) : (
-                <>
-                  <Mic className="w-4 h-4 shrink-0" />
-                  <span className="flex flex-col items-start sm:flex-row sm:items-center sm:gap-2 min-w-0 leading-tight">
-                    <span className="text-xs sm:text-sm font-extrabold truncate">
-                      {groupSubMode === 'lecture'
-                        ? t.group.startLectureListening
-                        : t.group.startGroupListening}
-                    </span>
-                    <span className="text-[10px] font-semibold opacity-80 truncate">
-                      {groupSubMode === 'lecture'
-                        ? t.group.startLectureHint
-                        : t.group.startGroupHint}
-                    </span>
-                  </span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {appMode === 'face_to_face' && scenario === 'party' && (
-        <div className="h-12 shrink-0 w-full max-w-full min-w-0">
-          <div className="relative h-12 w-full min-w-0">
-            {partyListening && (
-              <span
-                aria-hidden="true"
-                className="vb-mic-pulse respect-motion pointer-events-none absolute inset-0 rounded-xl border-2 border-indigo-400"
-              />
-            )}
-            <button
-              type="button"
-              onClick={() => void handleTogglePartyListening()}
-              aria-pressed={partyListening}
-              className={`relative w-full h-12 rounded-xl px-3 flex items-center justify-center gap-2 font-extrabold shadow-md cursor-pointer ${
-                partyListening
-                  ? 'bg-rose-600 hover:bg-rose-500 text-white'
-                  : 'bg-gradient-to-r from-teal-500 to-indigo-500 hover:opacity-95 text-white'
-              }`}
-            >
-              {partyListening ? (
-                <>
-                  <span
-                    aria-hidden="true"
-                    className="w-2.5 h-2.5 rounded-full bg-white animate-pulse shrink-0"
-                  />
-                  <span className="text-xs sm:text-sm truncate">
-                    {t.party.listeningLiveStop}
-                  </span>
-                  <span className="vb-eq shrink-0 text-white" aria-hidden="true">
-                    <span />
-                    <span />
-                    <span />
-                  </span>
-                </>
-              ) : (
-                <>
-                  <Music className="w-4 h-4 shrink-0" />
-                  <span className="text-xs sm:text-sm font-extrabold truncate">
-                    {t.party.listenToMusic}
-                  </span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {appMode === 'face_to_face' && scenario !== 'group' && scenario !== 'party' && (
+      {appMode === 'face_to_face' && (
         <div className="shrink-0 w-full max-w-full min-w-0 flex flex-col gap-1.5">
-          {/* Compact Auto | EN | ES override pill + Auto-Send (2s pause) toggle */}
+          {/* Compact Auto | EN | हिंदी override pill + Auto-Send (2s pause) toggle */}
           <div className="h-7 w-full max-w-full min-w-0 flex items-center justify-between gap-1.5">
             <div
               role="group"
@@ -3428,9 +2418,9 @@ export function App(): React.ReactElement {
             >
               {(
                 [
-                  { id: 'auto', label: 'Auto' },
-                  { id: 'en_to_es', label: 'EN' },
-                  { id: 'es_to_en', label: 'ES' },
+                  { id: 'auto', label: 'Auto', devanagari: false },
+                  { id: 'en_to_hi', label: 'EN', devanagari: false },
+                  { id: 'hi_to_en', label: 'हिंदी', devanagari: true },
                 ] as const
               ).map((opt) => {
                 const active = oneToOneDirection === opt.id;
@@ -3440,9 +2430,11 @@ export function App(): React.ReactElement {
                     type="button"
                     aria-pressed={active}
                     onClick={() => setOneToOneDirection(opt.id)}
-                    className={`h-6 px-2.5 rounded-md text-[10.5px] font-extrabold cursor-pointer ${
+                    className={`h-6 px-2.5 rounded-md text-[10.5px] font-extrabold cursor-pointer inline-flex items-center justify-center ${
+                      opt.devanagari ? 'font-devanagari leading-relaxed' : ''
+                    } ${
                       active
-                        ? opt.id === 'es_to_en'
+                        ? opt.id === 'hi_to_en'
                           ? 'bg-amber-500 text-slate-950 shadow-sm'
                           : 'bg-teal-500 text-slate-950 shadow-sm'
                         : 'vb-text-secondary hover:text-teal-300'
@@ -3481,13 +2473,13 @@ export function App(): React.ReactElement {
             </button>
           </div>
 
-          {/* Single Primary Auto-Detect Mic Button + Live RMS Volume Waveform */}
-          <div className="h-12 w-full max-w-full min-w-0 flex items-center gap-1.5">
-            <div className="relative flex-1 h-12 min-w-0">
+          {/* Single Big High-Contrast Tap-to-Talk Mic Button + Live RMS Volume Waveform */}
+          <div className="h-14 w-full max-w-full min-w-0 flex items-center gap-1.5">
+            <div className="relative flex-1 h-14 min-w-0">
               {(pipelineStage === 'listening' || isListeningAny) && (
                 <span
                   aria-hidden="true"
-                  className="vb-mic-pulse respect-motion pointer-events-none absolute inset-0 rounded-xl border-2 border-rose-400"
+                  className="vb-mic-pulse respect-motion pointer-events-none absolute inset-0 rounded-2xl border-2 border-rose-400"
                 />
               )}
               <button
@@ -3495,12 +2487,12 @@ export function App(): React.ReactElement {
                 disabled={pipelineStage === 'uploading' || pipelineStage === 'translating'}
                 onClick={() => void handleToggleOneToOneAutoMic()}
                 aria-pressed={pipelineStage === 'listening' || isListeningAny}
-                className={`relative w-full h-12 rounded-xl px-3 flex items-center justify-center gap-2 text-xs sm:text-sm font-extrabold shadow-md cursor-pointer disabled:opacity-75 ${
+                className={`relative w-full h-14 rounded-2xl px-3 flex items-center justify-center gap-2 text-sm sm:text-base font-extrabold shadow-md cursor-pointer disabled:opacity-75 ${
                   pipelineStage === 'listening' || isListeningAny
                     ? 'bg-rose-600 hover:bg-rose-500 text-white'
                     : pipelineStage === 'uploading' || pipelineStage === 'translating'
                       ? 'bg-indigo-600 text-white'
-                      : oneToOneDirection === 'es_to_en'
+                      : oneToOneDirection === 'hi_to_en'
                         ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
                         : 'bg-teal-500 hover:bg-teal-400 text-slate-950'
                 }`}
@@ -3508,7 +2500,7 @@ export function App(): React.ReactElement {
                 {pipelineStage === 'uploading' || pipelineStage === 'translating' ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                    <span className="truncate">
+                    <span className="truncate font-devanagari leading-relaxed">
                       {pipelineStage === 'uploading'
                         ? t.oneToOne.uploadingAudio
                         : t.oneToOne.translatingDots}
@@ -3520,7 +2512,9 @@ export function App(): React.ReactElement {
                       aria-hidden="true"
                       className="w-2.5 h-2.5 rounded-full bg-white animate-pulse shrink-0"
                     />
-                    <span className="truncate">{t.oneToOne.listeningTapTranslate}</span>
+                    <span className="truncate font-devanagari leading-relaxed">
+                      {t.oneToOne.listeningTapTranslate}
+                    </span>
                     {/* Live RMS Volume Bar / Waveform */}
                     <span
                       aria-label="Live microphone level"
@@ -3543,12 +2537,12 @@ export function App(): React.ReactElement {
                   </>
                 ) : (
                   <>
-                    <Mic className="w-4 h-4 shrink-0" />
-                    <span className="truncate">
-                      {oneToOneDirection === 'en_to_es'
+                    <Mic className="w-5 h-5 shrink-0" />
+                    <span className="truncate font-devanagari leading-relaxed">
+                      {oneToOneDirection === 'en_to_hi'
                         ? t.oneToOne.speakEnglish
-                        : oneToOneDirection === 'es_to_en'
-                          ? t.oneToOne.speakSpanish
+                        : oneToOneDirection === 'hi_to_en'
+                          ? t.oneToOne.speakHindi
                           : t.oneToOne.speakAuto}
                     </span>
                   </>
@@ -3562,7 +2556,7 @@ export function App(): React.ReactElement {
                 onClick={handleCancelBuffer}
                 aria-label={t.oneToOne.cancel}
                 title={t.oneToOne.cancel}
-                className="h-12 w-12 shrink-0 rounded-xl vb-card hover:bg-rose-500/20 hover:text-rose-300 inline-flex items-center justify-center cursor-pointer"
+                className="h-14 w-12 shrink-0 rounded-2xl vb-card hover:bg-rose-500/20 hover:text-rose-300 inline-flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -3572,13 +2566,39 @@ export function App(): React.ReactElement {
       )}
 
       {/* =================================================================
-          ROW 6: COMPACT BOTTOM DOCK (h-10: Type + Go + Phrases + History)
+          ROW 6: COMPACT BOTTOM DOCK (h-10: Voice Note + Type + Go + Phrases + History)
          ================================================================= */}
       {appMode === 'face_to_face' && (
         <form
           onSubmit={(e) => void handleTypedSubmit(e)}
           className="h-10 shrink-0 w-full max-w-full min-w-0 flex items-center gap-1.5"
         >
+          <button
+            type="button"
+            disabled={audioBusy}
+            onClick={() => chatAudioInputRef.current?.click()}
+            aria-label={t.oneToOne.uploadVoiceNote}
+            title={t.oneToOne.uploadVoiceNote}
+            className="h-10 w-10 rounded-xl vb-card vb-text-secondary hover:border-indigo-400 hover:text-indigo-300 disabled:opacity-45 inline-flex items-center justify-center shrink-0 cursor-pointer"
+          >
+            {audioBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Paperclip className="w-4 h-4" />}
+          </button>
+          <input
+            ref={chatAudioInputRef}
+            type="file"
+            accept=".mp3,.wav,.m4a,.ogg,.opus,.webm,audio/*"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) {
+                setAppMode('phone_call');
+                void handleUploadAudio(file);
+              }
+              if (chatAudioInputRef.current) {
+                chatAudioInputRef.current.value = '';
+              }
+            }}
+            className="hidden"
+          />
           <input
             type="text"
             value={typedInput}
@@ -3679,7 +2699,7 @@ export function App(): React.ReactElement {
             <div className="flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2 font-extrabold text-sm">
                 <BookOpen className="w-4 h-4 text-amber-400" />
-                Quick Phrases (es-MX)
+                {t.oneToOne.phrasesTitle} (हिंदी / CG)
               </div>
               <button
                 type="button"
@@ -3692,7 +2712,7 @@ export function App(): React.ReactElement {
             </div>
 
             <div className="flex flex-wrap gap-1.5 shrink-0">
-              {MEXICO_CATEGORIES.map((cat) => (
+              {FAMILY_CATEGORIES.map((cat) => (
                 <button
                   key={cat}
                   type="button"
@@ -3709,21 +2729,25 @@ export function App(): React.ReactElement {
             </div>
 
             <div className="flex-1 min-h-0 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2 pr-0.5">
-              {filteredPhrases.map((phrase) => {
-                const esText =
-                  tone === 'formal' && phrase.localAlt ? phrase.localAlt : phrase.local;
-                return (
-                  <button
-                    key={phrase.id}
-                    type="button"
-                    onClick={() => void handleTapPhrase(phrase.en)}
-                    className="vb-subtle hover:border-amber-400/60 rounded-xl p-3 text-left space-y-1 cursor-pointer"
-                  >
-                    <div className="text-sm font-bold leading-snug break-words">{esText}</div>
-                    <div className="text-xs vb-text-muted break-words">{phrase.en}</div>
-                  </button>
-                );
-              })}
+              {filteredPhrases.map((phrase) => (
+                <button
+                  key={phrase.id}
+                  type="button"
+                  onClick={() => void handleTapPhrase(phrase.en)}
+                  className="vb-subtle hover:border-amber-400/60 rounded-xl p-3 text-left space-y-1 cursor-pointer"
+                >
+                  <div className="text-sm font-bold font-devanagari leading-relaxed break-words">
+                    {phrase.emoji ? `${phrase.emoji} ` : ''}
+                    {phrase.local}
+                  </div>
+                  {phrase.localAlt && (
+                    <div className="text-xs font-semibold text-amber-300/90 font-devanagari leading-relaxed break-words">
+                      CG: {phrase.localAlt}
+                    </div>
+                  )}
+                  <div className="text-xs vb-text-muted break-words">{phrase.en}</div>
+                </button>
+              ))}
             </div>
           </div>
         </div>
@@ -3798,8 +2822,20 @@ export function App(): React.ReactElement {
                         })}
                       </span>
                     </div>
-                    <p className="text-sm font-bold break-words">{turn.translatedText}</p>
-                    <p className="text-xs vb-text-secondary break-words">{turn.sourceText}</p>
+                    <p
+                      className={`text-sm font-bold leading-relaxed break-words ${
+                        DEVANAGARI_RE.test(turn.translatedText) ? 'font-devanagari' : ''
+                      }`}
+                    >
+                      {turn.translatedText}
+                    </p>
+                    <p
+                      className={`text-xs vb-text-secondary leading-relaxed break-words ${
+                        DEVANAGARI_RE.test(turn.sourceText) ? 'font-devanagari' : ''
+                      }`}
+                    >
+                      {turn.sourceText}
+                    </p>
                     <div className="flex items-center gap-2 pt-1">
                       <button
                         type="button"
@@ -4103,10 +3139,10 @@ export function App(): React.ReactElement {
                   </span>
                 </div>
                 <div className="col-span-2">
-                  <span className="vb-text-muted block">Matched Spanish Voice (es-MX)</span>
+                  <span className="vb-text-muted block">Matched Hindi Voice (hi-IN)</span>
                   <span className="font-semibold break-words">
-                    {bestEsVoice
-                      ? `${bestEsVoice.name} (${bestEsVoice.lang})`
+                    {bestHiVoice
+                      ? `${bestHiVoice.name} (${bestHiVoice.lang})`
                       : 'System fallback voice'}
                   </span>
                 </div>
@@ -4129,7 +3165,7 @@ export function App(): React.ReactElement {
                 }}
                 className="font-bold text-teal-400 hover:text-teal-300 hover:underline cursor-pointer text-left"
               >
-                {uiLang === 'es' ? 'Reportar problema / Comentarios' : 'Report an Issue / Feedback'}
+                {uiLang === 'hi' ? 'समस्या / सुझाव भेजें' : 'Report an Issue / Feedback'}
               </button>
               <span className="text-[10.5px] vb-text-muted tabular-nums shrink-0">
                 {APP_VERSION} • SUM &amp; SAN LAB
@@ -4149,17 +3185,7 @@ export function App(): React.ReactElement {
       <ReportIssueModal
         open={reportIssueOpen}
         onClose={() => setReportIssueOpen(false)}
-        activeMode={
-          appMode === 'phone_call'
-            ? 'phone'
-            : scenario === 'group'
-              ? 'group'
-              : scenario === 'party'
-                ? 'party'
-                : scenario === 'market'
-                  ? 'quick'
-                  : 'chat'
-        }
+        activeMode={appMode === 'phone_call' ? 'phone' : 'chat'}
         onSubmitted={(msg) => {
           setReportToast(msg);
           setTimeout(() => setReportToast(null), 3500);

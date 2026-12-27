@@ -22,7 +22,6 @@ import {
 import {
   AudioTranslationResult,
   EnglishLocale,
-  MexicoTone,
   PipelineStatus,
   SpeakerSide,
   TranscriptTurn,
@@ -33,65 +32,56 @@ import { useLanguage } from '../contexts/LanguageContext';
 
 interface QuickPhoneReply {
   id: string;
-  formal: string;
-  casual: string;
+  hi: string;
   en: string;
 }
 
-const PHONE_GUIDE_STORAGE_KEY = 'vbridge_phone_guide_dismissed_v1';
+const PHONE_GUIDE_STORAGE_KEY = 'vbridge_family_phone_guide_dismissed_v1';
 
-const CALL_INTRO_ES_USTED =
-  'Hola, estoy usando una aplicación de traducción en tiempo real para comunicarme mejor con usted. Por favor hable con calma.';
-const CALL_INTRO_ES_TU =
-  'Hola, estoy usando una app de traducción en tiempo real para entenderte mejor. Habla con calma, por favor.';
+const CALL_INTRO_HI =
+  'नमस्ते! मैं VBridge Family अनुवाद ऐप का उपयोग कर रही हूँ ताकि हम आराम से बात कर सकें। कृपया धीरे और आराम से बोलिए।';
 const CALL_INTRO_EN =
-  'Hello, I am using a real-time translation app to communicate clearly with you. Please speak calmly.';
+  'Hello! I am using the VBridge Family translator so we can talk easily. Please speak calmly.';
 
 const QUICK_PHONE_REPLIES: QuickPhoneReply[] = [
   {
     id: 'reply-translator',
-    formal: 'Un momento por favor, estoy usando un traductor.',
-    casual: 'Un momento por favor, estoy usando un traductor.',
-    en: 'One moment please, I am using a translator.',
+    hi: 'एक पल रुकिए, मैं अनुवाद ऐप से बात कर रही हूँ।',
+    en: 'One moment please, I am using a translator app.',
   },
   {
     id: 'reply-slower',
-    formal: '¿Puede hablar más despacio, por favor?',
-    casual: '¿Puedes hablar más despacio, por favor?',
-    en: 'Can you speak more slowly, please?',
+    hi: 'कृपया थोड़ा धीरे बोलिए ना।',
+    en: 'Could you speak a little slower, please?',
   },
   {
     id: 'reply-repeat',
-    formal: '¿Me puede repetir eso, por favor?',
-    casual: '¿Me puedes repetir eso, por favor?',
-    en: 'Can you repeat that, please?',
+    hi: 'कृपया फिर से बताइए ना।',
+    en: 'Could you repeat that, please?',
   },
   {
     id: 'reply-whatsapp',
-    formal: '¿Me puede mandar esa información por WhatsApp?',
-    casual: '¿Me puedes mandar esa información por WhatsApp?',
-    en: 'Can you send that info on WhatsApp?',
+    hi: 'क्या आप व्हाट्सएप पर वॉइस नोट भेज सकते हैं?',
+    en: 'Can you send that as a WhatsApp voice note?',
   },
   {
     id: 'reply-understand',
-    formal: 'Sí, entiendo. Gracias.',
-    casual: 'Sí, entiendo. Gracias.',
-    en: 'Yes, I understand. Thank you.',
+    hi: 'हाँ, समझ गई! बहुत धन्यवाद।',
+    en: 'Yes, I understand! Thank you so much.',
   },
   {
-    id: 'reply-second',
-    formal: 'No hablo mucho español, un segundo.',
-    casual: 'No hablo mucho español, un segundo.',
-    en: "I don't speak much Spanish, one second.",
+    id: 'reply-miss-you',
+    hi: 'दादी, मुझे आपकी बहुत याद आ रही है!',
+    en: 'Dadi, I miss you so much!',
   },
 ];
 
-export type PhoneDirection = 'auto' | 'es_to_en' | 'en_to_es';
+export type PhoneDirection = 'auto' | 'hi_to_en' | 'en_to_hi';
+
+const DEVANAGARI_RE = /[\u0900-\u097F]/;
 
 interface PhoneCallViewProps {
-  tone: MexicoTone;
   englishLocale: EnglishLocale;
-  onSelectOneToOnePreset: (preset: 'chat' | 'quick' | 'phone') => void;
   phoneDirection: PhoneDirection;
   onChangePhoneDirection: (dir: PhoneDirection) => void;
   voiceGenderPreference: VoiceGenderPreference;
@@ -119,7 +109,7 @@ interface PhoneCallViewProps {
   onTranslateCallerNow: () => void;
   onTranslateTypedInCall: (text: string, direction: PhoneDirection) => Promise<void>;
   onClearCallerBuffer: () => void;
-  onSpeakSpanishReply: (text: string) => void;
+  onSpeakHindiReply: (text: string) => void;
   onSpeakEnglishText: (text: string) => void;
   onReplayTurn: (turn: TranscriptTurn) => void;
   onStopAudio: () => void;
@@ -128,9 +118,7 @@ interface PhoneCallViewProps {
 }
 
 export const PhoneCallView: React.FC<PhoneCallViewProps> = ({
-  tone,
   englishLocale,
-  onSelectOneToOnePreset,
   voiceGenderPreference,
   onChangeVoiceGender,
   ttsRate,
@@ -150,7 +138,7 @@ export const PhoneCallView: React.FC<PhoneCallViewProps> = ({
   onTranslateCallerNow,
   onTranslateTypedInCall,
   onClearCallerBuffer,
-  onSpeakSpanishReply,
+  onSpeakHindiReply,
   onSpeakEnglishText,
   onReplayTurn,
   onStopAudio,
@@ -158,6 +146,7 @@ export const PhoneCallView: React.FC<PhoneCallViewProps> = ({
   onOpenSettings,
 }) => {
   const { lang: uiLang, t } = useLanguage();
+  const isHiUi = uiLang === 'hi';
   const fileInputRef = useRef<HTMLInputElement>(null);
   const voiceNoteRecorderRef = useRef<MediaRecorder | null>(null);
   const voiceNoteStreamRef = useRef<MediaStream | null>(null);
@@ -179,13 +168,10 @@ export const PhoneCallView: React.FC<PhoneCallViewProps> = ({
   const [introJustPlayed, setIntroJustPlayed] = useState(false);
 
   const handlePlayCallIntro = () => {
-    if (uiLang === 'es') {
-      // Spanish UI user calling an English speaker -> announce in English matching selected accent
+    if (uiLang === 'hi') {
       onSpeakEnglishText(CALL_INTRO_EN);
     } else {
-      // English UI user calling a Spanish speaker -> announce in Mexican Spanish (Tú | Usted)
-      const introText = tone === 'formal' ? CALL_INTRO_ES_USTED : CALL_INTRO_ES_TU;
-      onSpeakSpanishReply(introText);
+      onSpeakHindiReply(CALL_INTRO_HI);
     }
     setIntroJustPlayed(true);
   };
@@ -360,7 +346,11 @@ export const PhoneCallView: React.FC<PhoneCallViewProps> = ({
   };
 
   const handleReplyTap = (replyText: string) => {
-    onSpeakSpanishReply(replyText);
+    if (DEVANAGARI_RE.test(replyText)) {
+      onSpeakHindiReply(replyText);
+    } else {
+      onSpeakEnglishText(replyText);
+    }
     setShowQuickReplies(false);
   };
 
@@ -383,38 +373,12 @@ export const PhoneCallView: React.FC<PhoneCallViewProps> = ({
         aria-label="Live phone call transcript"
         className="flex-1 min-h-0 overflow-y-auto vb-card rounded-2xl border border-slate-700/70 p-3 space-y-2.5 shadow-xl w-full max-w-full min-w-0"
       >
-        {/* Symmetrical 1:1 Sub-Mode Pill: Chat | Quick | Phone */}
+        {/* Calm Phone Mode Header: Echo Guard status + WhatsApp Voice Note upload */}
         <div className="flex items-center justify-between gap-2 shrink-0 flex-nowrap overflow-hidden">
-          <div
-            role="group"
-            aria-label="1:1 conversation style"
-            className="inline-flex items-center p-0.5 rounded-full vb-subtle shrink-0 h-7"
-          >
-            <button
-              type="button"
-              aria-pressed={false}
-              onClick={() => onSelectOneToOnePreset('chat')}
-              className="h-6 px-2.5 rounded-full text-[10.5px] font-extrabold whitespace-nowrap cursor-pointer vb-text-secondary hover:text-teal-300"
-            >
-              {t.oneToOne.chat}
-            </button>
-            <button
-              type="button"
-              aria-pressed={false}
-              onClick={() => onSelectOneToOnePreset('quick')}
-              className="h-6 px-2.5 rounded-full text-[10.5px] font-extrabold whitespace-nowrap cursor-pointer vb-text-secondary hover:text-amber-300"
-            >
-              {t.oneToOne.quick}
-            </button>
-            <button
-              type="button"
-              aria-pressed={true}
-              onClick={() => onSelectOneToOnePreset('phone')}
-              className="h-6 px-2.5 rounded-full text-[10.5px] font-extrabold whitespace-nowrap cursor-pointer bg-indigo-500 text-white shadow-sm"
-            >
-              {t.oneToOne.phone}
-            </button>
-          </div>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-400/40 px-2.5 py-0.5 text-[10.5px] font-extrabold shrink-0">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+            {t.oneToOne.phone} • {t.oneToOne.echoGuard}
+          </span>
 
           {isTranslating ? (
             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-300 shrink-0">
@@ -424,7 +388,7 @@ export const PhoneCallView: React.FC<PhoneCallViewProps> = ({
           ) : (
             <span
               title={t.phone.callDisclosure}
-              className="flex-1 min-w-0 text-right text-[10.5px] sm:text-[11px] leading-tight vb-text-muted truncate"
+              className={`flex-1 min-w-0 text-right text-[10.5px] sm:text-[11px] leading-relaxed vb-text-muted truncate ${isHiUi ? 'font-devanagari' : ''}`}
             >
               <span className="sm:hidden">{t.phone.callDisclosureShort}</span>
               <span className="hidden sm:inline">{t.phone.callDisclosure}</span>
@@ -588,19 +552,27 @@ export const PhoneCallView: React.FC<PhoneCallViewProps> = ({
 
             <div className="space-y-1">
               <div className="text-[10px] font-bold uppercase tracking-wider vb-text-muted">
-                English ({englishLocale})
+                {DEVANAGARI_RE.test(audioResult.translatedText) ? 'हिंदी / CG' : `English (${englishLocale})`}
               </div>
-              <p className="text-lg font-extrabold leading-snug break-words">
+              <p
+                className={`text-lg font-extrabold leading-relaxed break-words ${
+                  DEVANAGARI_RE.test(audioResult.translatedText) ? 'font-devanagari' : ''
+                }`}
+              >
                 {audioResult.translatedText}
               </p>
               <div className="flex gap-2 pt-0.5">
                 <button
                   type="button"
-                  onClick={() => onSpeakEnglishText(audioResult.translatedText)}
+                  onClick={() =>
+                    DEVANAGARI_RE.test(audioResult.translatedText)
+                      ? onSpeakHindiReply(audioResult.translatedText)
+                      : onSpeakEnglishText(audioResult.translatedText)
+                  }
                   className="h-8 inline-flex items-center gap-1 rounded-lg vb-card px-2.5 text-xs font-bold cursor-pointer hover:border-teal-400"
                 >
                   <Volume2 className="w-3.5 h-3.5 text-teal-400" />
-                  Speak EN
+                  {t.phone.speak}
                 </button>
                 <button
                   type="button"
@@ -624,29 +596,41 @@ export const PhoneCallView: React.FC<PhoneCallViewProps> = ({
 
             <div className="border-t border-slate-700/60 pt-2 space-y-0.5">
               <div className="text-[10px] font-bold uppercase tracking-wider vb-text-muted">
-                Transcript
+                {t.phone.transcript}
               </div>
-              <p className="text-xs vb-text-secondary break-words">{audioResult.transcript}</p>
+              <p
+                className={`text-xs vb-text-secondary leading-relaxed break-words ${
+                  DEVANAGARI_RE.test(audioResult.transcript) ? 'font-devanagari' : ''
+                }`}
+              >
+                {audioResult.transcript}
+              </p>
             </div>
 
             {audioResult.suggestedReplies.length > 0 && (
               <div className="border-t border-slate-700/60 pt-2 space-y-1.5">
                 <div className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
-                  Suggested Replies
+                  {t.phone.suggestedReplies}
                 </div>
                 {audioResult.suggestedReplies.map((reply, idx) => (
                   <div
                     key={idx}
                     className="vb-card rounded-xl p-2 flex items-center justify-between gap-2"
                   >
-                    <span className="text-xs font-bold break-words flex-1 min-w-0">{reply}</span>
+                    <span
+                      className={`text-xs font-bold leading-relaxed break-words flex-1 min-w-0 ${
+                        DEVANAGARI_RE.test(reply) ? 'font-devanagari' : ''
+                      }`}
+                    >
+                      {reply}
+                    </span>
                     <button
                       type="button"
                       onClick={() => handleReplyTap(reply)}
                       className="h-8 inline-flex items-center gap-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs px-2.5 cursor-pointer shrink-0"
                     >
                       <Volume2 className="w-3.5 h-3.5" />
-                      Speak
+                      {t.phone.speak}
                     </button>
                   </div>
                 ))}
@@ -705,10 +689,18 @@ export const PhoneCallView: React.FC<PhoneCallViewProps> = ({
               </div>
             </div>
 
-            <p className="text-xl sm:text-2xl font-extrabold leading-tight break-words">
+            <p
+              className={`text-xl sm:text-2xl font-extrabold leading-relaxed break-words ${
+                DEVANAGARI_RE.test(latestCallerTurn.translatedText) ? 'font-devanagari' : ''
+              }`}
+            >
               {latestCallerTurn.translatedText}
             </p>
-            <p className="text-xs vb-text-secondary break-words">
+            <p
+              className={`text-xs vb-text-secondary leading-relaxed break-words ${
+                DEVANAGARI_RE.test(latestCallerTurn.sourceText) ? 'font-devanagari' : ''
+              }`}
+            >
               {latestCallerTurn.sourceText}
             </p>
           </div>
@@ -762,8 +754,20 @@ export const PhoneCallView: React.FC<PhoneCallViewProps> = ({
                       </button>
                     </div>
                   </div>
-                  <p className="font-bold text-sm break-words">{turn.translatedText}</p>
-                  <p className="vb-text-muted break-words">{turn.sourceText}</p>
+                  <p
+                    className={`font-bold text-sm leading-relaxed break-words ${
+                      DEVANAGARI_RE.test(turn.translatedText) ? 'font-devanagari' : ''
+                    }`}
+                  >
+                    {turn.translatedText}
+                  </p>
+                  <p
+                    className={`vb-text-muted leading-relaxed break-words ${
+                      DEVANAGARI_RE.test(turn.sourceText) ? 'font-devanagari' : ''
+                    }`}
+                  >
+                    {turn.sourceText}
+                  </p>
                 </div>
               );
             })}
@@ -992,26 +996,25 @@ export const PhoneCallView: React.FC<PhoneCallViewProps> = ({
           </div>
         )}
 
-        {/* Collapsible Quick Spanish Replies Drawer (1-tap access without cluttering screen) */}
+        {/* Collapsible Quick Family Replies Drawer (1-tap access without cluttering screen) */}
         {showQuickReplies && (
-          <div className="vb-card rounded-xl p-2 border border-slate-700/70 max-h-40 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-            {QUICK_PHONE_REPLIES.map((item) => {
-              const spanishText = tone === 'formal' ? item.formal : item.casual;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleReplyTap(spanishText)}
-                  className="rounded-xl vb-subtle hover:border-amber-400 px-2.5 py-2 text-left transition cursor-pointer flex items-center justify-between gap-2 border border-transparent"
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold leading-snug break-words">{spanishText}</div>
-                    <div className="text-[10px] vb-text-muted break-words">{item.en}</div>
+          <div className="vb-card rounded-xl p-2 border border-slate-700/70 max-h-44 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+            {QUICK_PHONE_REPLIES.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleReplyTap(item.hi)}
+                className="rounded-xl vb-subtle hover:border-amber-400 px-2.5 py-2 text-left transition cursor-pointer flex items-center justify-between gap-2 border border-transparent"
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-bold font-devanagari leading-relaxed break-words">
+                    {item.hi}
                   </div>
-                  <Volume2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                </button>
-              );
-            })}
+                  <div className="text-[10px] vb-text-muted break-words">{item.en}</div>
+                </div>
+                <Volume2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              </button>
+            ))}
           </div>
         )}
 

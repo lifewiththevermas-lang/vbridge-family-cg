@@ -444,14 +444,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               className="relative w-10 h-10 rounded-xl shadow-md shrink-0"
             />
             <div className="relative text-left">
-              <h1 className="text-xl font-extrabold tracking-tight leading-none">VBridge</h1>
-              <p className="text-[11px] vb-text-secondary leading-tight mt-0.5">
-                Real-Time Voice Bridge — EN ↔ ES-MX
+              <h1 className="text-xl font-extrabold tracking-tight leading-none">VBridge Family</h1>
+              <p className="text-[11px] vb-text-secondary leading-relaxed font-devanagari mt-0.5">
+                Family Voice Bridge — EN-AU ↔ हिंदी / CG
               </p>
             </div>
           </div>
           <p className="text-[11px] font-semibold tracking-wide text-teal-300/85">
-            Tú / Usted • Exact Prices • Zero Ads
+            Warm Family Tone • Echo Guard • Zero Ads
           </p>
         </div>
 

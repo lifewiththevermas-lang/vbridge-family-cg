@@ -1,7 +1,7 @@
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { UsageMode } from './analyticsService';
 
-export const APP_VERSION = 'vbridge-v37';
+export const APP_VERSION = 'vbridge-family-v38';
 
 export type IssueCategory = 'audio_mic' | 'translation_quality' | 'ui_layout' | 'other';
 export type IssueStatus = 'open' | 'resolved';
@@ -11,7 +11,7 @@ export interface IssueReportRecord {
   category: IssueCategory;
   message: string;
   mode: UsageMode;
-  ui_lang: 'en' | 'es';
+  ui_lang: 'en' | 'hi';
   app_version: string;
   viewport: string;
   status: IssueStatus;
@@ -22,7 +22,7 @@ export interface SubmitIssueInput {
   category: IssueCategory;
   message: string;
   mode: UsageMode;
-  uiLang: 'en' | 'es';
+  uiLang: 'en' | 'hi';
   appVersion?: string;
   viewport: string;
 }
@@ -236,7 +236,7 @@ export async function fetchIssueReports(): Promise<FetchIssuesResult> {
           category: row.category as IssueCategory,
           message: String(row.message ?? ''),
           mode: (row.mode as UsageMode) ?? 'chat',
-          ui_lang: row.ui_lang === 'es' ? 'es' : 'en',
+          ui_lang: row.ui_lang === 'hi' ? 'hi' : 'en',
           app_version: String(row.app_version ?? APP_VERSION),
           viewport: String(row.viewport ?? ''),
           status: row.status === 'resolved' ? 'resolved' : 'open',

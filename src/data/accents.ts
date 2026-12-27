@@ -47,7 +47,7 @@ export const ENGLISH_ACCENT_OPTIONS: EnglishAccentOption[] = [
 ];
 
 export function detectDeviceEnglishLocale(): EnglishLocale {
-  if (typeof navigator === 'undefined') return 'en-US';
+  if (typeof navigator === 'undefined') return 'en-AU';
   const candidates = [
     ...(Array.isArray(navigator.languages) ? navigator.languages : []),
     navigator.language,
@@ -55,14 +55,14 @@ export function detectDeviceEnglishLocale(): EnglishLocale {
 
   for (const raw of candidates) {
     const lower = raw.toLowerCase();
+    if (lower.startsWith('en-au') || lower.startsWith('en-nz')) return 'en-AU';
     if (lower.startsWith('en-in')) return 'en-IN';
     if (lower.startsWith('en-gb') || lower.startsWith('en-uk') || lower.startsWith('en-ie')) {
       return 'en-GB';
     }
-    if (lower.startsWith('en-au') || lower.startsWith('en-nz')) return 'en-AU';
     if (lower.startsWith('en-us') || lower.startsWith('en-ca')) return 'en-US';
   }
-  return 'en-US';
+  return 'en-AU';
 }
 
 export function resolveEnglishLocale(accent: EnglishAccent): EnglishLocale {

@@ -1,21 +1,21 @@
 import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
 import { en, Translations } from '../locales/en';
-import { es } from '../locales/es';
+import { hi } from '../locales/hi';
 
-export type UiLanguage = 'en' | 'es';
+export type UiLanguage = 'en' | 'hi';
 
-const UI_LANG_STORAGE_KEY = 'vbridge_ui_lang_v1';
+const UI_LANG_STORAGE_KEY = 'vbridge_family_ui_lang_v1';
 
 function detectInitialUiLanguage(): UiLanguage {
   if (typeof window === 'undefined') return 'en';
   try {
     const saved = window.localStorage.getItem(UI_LANG_STORAGE_KEY);
-    if (saved === 'en' || saved === 'es') return saved;
+    if (saved === 'en' || saved === 'hi') return saved;
   } catch {
     // ignore storage errors
   }
-  if (typeof navigator !== 'undefined' && navigator.language?.toLowerCase().startsWith('es')) {
-    return 'es';
+  if (typeof navigator !== 'undefined' && navigator.language?.toLowerCase().startsWith('hi')) {
+    return 'hi';
   }
   return 'en';
 }
@@ -48,7 +48,7 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     () => ({
       lang,
       setLang,
-      t: lang === 'es' ? es : en,
+      t: lang === 'hi' ? hi : en,
     }),
     [lang, setLang]
   );

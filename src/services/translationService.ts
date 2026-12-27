@@ -45,14 +45,14 @@ const ENGLISH_STRONG_HINT_REGEX =
 function getResolvedEnglishLocale(request: TranslationRequest): EnglishLocale {
   if (request.resolvedEnglishLocale) return request.resolvedEnglishLocale;
   if (
+    request.sourceLocale === 'en-AU' ||
     request.sourceLocale === 'en-IN' ||
     request.sourceLocale === 'en-GB' ||
-    request.sourceLocale === 'en-AU' ||
     request.sourceLocale === 'en-US'
   ) {
     return request.sourceLocale;
   }
-  return 'en-US';
+  return 'en-AU';
 }
 
 function inferDirection(request: TranslationRequest): {
@@ -79,14 +79,14 @@ function inferDirection(request: TranslationRequest): {
   }
 
   if (DEVANAGARI_REGEX.test(text)) {
-    return { sourceLocale: 'hi-IN', targetLocale: 'en-AU', speaker: 'local' };
+    return { sourceLocale: 'hi-IN', targetLocale: enLocale, speaker: 'local' };
   }
   const hasEnglish = ENGLISH_STRONG_HINT_REGEX.test(text);
   const hasRomanizedHi = HINDI_ROMANIZED_REGEX.test(text);
   const isHindiOrChhattisgarhi = hasRomanizedHi && !hasEnglish;
   return isHindiOrChhattisgarhi
-    ? { sourceLocale: 'hi-IN', targetLocale: 'en-AU', speaker: 'local' }
-    : { sourceLocale: 'en-AU', targetLocale: 'hi-IN', speaker: 'en' };
+    ? { sourceLocale: 'hi-IN', targetLocale: enLocale, speaker: 'local' }
+    : { sourceLocale: enLocale, targetLocale: 'hi-IN', speaker: 'en' };
 }
 
 /**
@@ -337,8 +337,8 @@ export class FreeTranslationApiAdapter implements TranslationAdapter {
       latencyMs,
       culturalNote:
         chunks.length > 1
-          ? `Free web translation (${chunks.length} sentence chunks) — add your Gemini API key in Settings for single-pass Tú/Usted tone & accent accuracy.`
-          : 'Free web translation — add your Gemini API key in Settings for Tú/Usted tone & accent accuracy.',
+          ? `Free web translation (${chunks.length} chunks) — live Gemini AI provides warm Family & Chhattisgarhi accuracy.`
+          : 'Free web translation — live Gemini AI provides warm Family & Chhattisgarhi accuracy.',
     };
   }
 }
@@ -494,14 +494,27 @@ export class GeminiTranslationAdapter implements TranslationAdapter {
         );
       }
     } else {
+      const enLocale = getResolvedEnglishLocale(request);
+      const accentLabel = getEnglishAccentLabel(enLocale);
       lines.push(
-        'CORRIDOR: Family Bridge (India Hindi/Chhattisgarhi hi-IN ↔ Australia en-AU).'
+        `CORRIDOR: VBridge Family — Australian English (${accentLabel} / ${enLocale}) ↔ Hindi & Chhattisgarhi (hi-IN / CG).`
+      );
+      lines.push(
+        'TONE: Warm, affectionate Family tone — respectful for grandparents/elders and simple, loving English for grandkids.'
+      );
+      lines.push(
+        'Understand casual Australian English phrasing/slang (mate, arvo, brekkie, heaps, no worries, kindy, footy, ta) AND spoken Hindi blended with Chhattisgarhi words/cadence (नोनी, दादी, मया, बने, सुग्घर, संगवारी, मोर, तोर, का हाल हे, खा लिस का, जोहार).'
+      );
+      lines.push(
+        `Output clear Devanagari Hindi (hi-IN) when translating into Hindi/CG, and simple warm ${accentLabel} (${enLocale}) when translating into English.`
       );
     }
 
     if (request.autoDetectDirection) {
       lines.push(
-        'DIRECTION: Auto-detect whether the input is English or Mexican Spanish and translate to the opposite language.'
+        request.corridor === 'mexico'
+          ? 'DIRECTION: Auto-detect whether the input is English or Mexican Spanish and translate to the opposite language.'
+          : 'DIRECTION: Auto-detect whether the input is English (en-AU) or Hindi/Chhattisgarhi (hi-IN / CG) and translate to the opposite language.'
       );
     } else {
       lines.push(
@@ -587,9 +600,13 @@ class ServerTranslateAdapter {
     const accent = getResolvedEnglishLocale(request);
     const direction = request.autoDetectDirection
       ? 'auto'
-      : inferred.sourceLocale === 'es-MX'
-        ? 'es_to_en'
-        : 'en_to_es';
+      : inferred.sourceLocale === 'hi-IN'
+        ? 'hi_to_en'
+        : inferred.sourceLocale === 'es-MX'
+          ? 'es_to_en'
+          : request.corridor === 'family'
+            ? 'en_to_hi'
+            : 'en_to_es';
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12_000);
@@ -850,8 +867,6 @@ class TranslationOrchestrator {
     }
 
     const accentLabel = getEnglishAccentLabel(options.englishLocale);
-    const registerText =
-      options.tone === 'formal' ? 'polite formal "usted"' : 'friendly casual "tú"';
 
     const ai = new GoogleGenAI({ apiKey: trimmedKey });
     try {
@@ -859,15 +874,16 @@ class TranslationOrchestrator {
         model: options.model,
         store: false,
         system_instruction: [
-          'You are VBridge, transcribing and translating Mexican Spanish phone calls and WhatsApp voice notes.',
-          `Translate naturally into ${accentLabel} (${options.englishLocale}) using accent-appropriate vocabulary.`,
-          `Provide 2 short, practical suggested Mexican Spanish (es-MX) replies using ${registerText}.`,
+          'You are VBridge Family, transcribing and translating warm family phone calls and WhatsApp voice notes between Australian English (en-AU) and Hindi / Chhattisgarhi (hi-IN / CG).',
+          `Auto-detect whether the audio is Hindi/Chhattisgarhi or ${accentLabel} (${options.englishLocale}), transcribe accurately, and translate warmly into the opposite language.`,
+          'Use a warm, affectionate Family tone — respectful for grandparents and simple, loving for kids.',
+          'Provide 1-2 short, warm suggested family replies in Devanagari Hindi (hi-IN) when the message is Hindi/CG, or simple English when the message is English.',
           'Return ONLY valid JSON matching the requested schema.',
         ].join('\n'),
         input: [
           {
             type: 'text',
-            text: `Transcribe this Spanish audio message accurately, translate it into ${accentLabel}, and suggest 2 short natural es-MX replies.`,
+            text: `Transcribe this family voice note accurately, translate it warmly between Hindi/Chhattisgarhi and ${accentLabel}, and suggest 1-2 short natural replies.`,
           },
           {
             type: 'audio',
@@ -883,16 +899,16 @@ class TranslationOrchestrator {
             properties: {
               transcript: {
                 type: 'string',
-                description: 'Original Spanish transcription of the audio clip.',
+                description: 'Original transcription of the audio clip (Devanagari for Hindi/CG).',
               },
               translatedText: {
                 type: 'string',
-                description: `Natural English translation matching ${accentLabel}.`,
+                description: `Warm family translation into ${accentLabel} or Devanagari Hindi.`,
               },
               suggestedReplies: {
                 type: 'array',
                 items: { type: 'string' },
-                description: '1 to 2 short suggested replies in Mexican Spanish (es-MX).',
+                description: '1 to 2 short warm suggested family replies.',
               },
               detectedVoiceGender: {
                 type: 'string',
@@ -957,7 +973,7 @@ class TranslationOrchestrator {
   async translateLiveAudioBlob(
     blob: Blob,
     options: {
-      direction: 'auto' | 'en_to_es' | 'es_to_en';
+      direction: 'auto' | 'en_to_hi' | 'hi_to_en' | 'en_to_es' | 'es_to_en';
       englishLocale: EnglishLocale;
       tone: MexicoTone;
       timeoutMs?: number;
@@ -1048,12 +1064,13 @@ class TranslationOrchestrator {
         );
       }
 
+      const isEnToLocal = options.direction === 'en_to_hi' || options.direction === 'en_to_es';
       const detectedSourceLocale: LocaleCode =
         payload.detectedSourceLocale ??
-        (options.direction === 'en_to_es' ? options.englishLocale : 'es-MX');
+        (isEnToLocal ? options.englishLocale : 'hi-IN');
       const resolvedTargetLocale: LocaleCode =
         payload.resolvedTargetLocale ??
-        (options.direction === 'en_to_es' ? 'es-MX' : options.englishLocale);
+        (isEnToLocal ? 'hi-IN' : options.englishLocale);
       const speaker: SpeakerSide = detectedSourceLocale.startsWith('en') ? 'en' : 'local';
       const latencyMs =
         typeof payload.latencyMs === 'number' && payload.latencyMs > 0

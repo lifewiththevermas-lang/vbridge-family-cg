@@ -91,11 +91,11 @@ export const AccessCodeGate: React.FC<AccessCodeGateProps> = ({
         <div className="text-center space-y-2">
           <img
             src="/icon.svg"
-            alt="VBridge logo"
+            alt="VBridge Family logo"
             className="w-14 h-14 mx-auto rounded-2xl shadow-lg"
           />
-          <h1 className="text-2xl font-extrabold tracking-tight">VBridge</h1>
-          <p className="text-xs vb-text-secondary">Real-Time Voice Bridge — Invite Access</p>
+          <h1 className="text-2xl font-extrabold tracking-tight">VBridge Family</h1>
+          <p className="text-xs vb-text-secondary">Family Voice Bridge — Invite Access</p>
         </div>
 
         <form

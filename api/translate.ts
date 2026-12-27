@@ -9,9 +9,9 @@ import {
 
 interface TranslateBody {
   text?: string;
-  direction?: 'auto' | 'en_to_es' | 'es_to_en';
+  direction?: 'auto' | 'en_to_hi' | 'hi_to_en' | 'en_to_es' | 'es_to_en';
   accent?: 'auto' | 'en-US' | 'en-IN' | 'en-GB' | 'en-AU';
-  tone?: 'casual' | 'formal' | 'direct';
+  tone?: 'family' | 'warm' | 'casual' | 'formal' | 'direct';
   sourceLang?: string;
   targetLang?: string;
   model?: 'gemini-3.5-flash-lite' | 'gemini-4-hydrogen';
@@ -22,17 +22,21 @@ interface TranslateBody {
 
 const MAX_TEXT_LENGTH = MAX_TEXT_CHARS;
 
+const DEVANAGARI_REGEX = /[\u0900-\u097F]/;
+const HINDI_CG_ROMANIZED_REGEX =
+  /\b(namaste|kaise|kaisa|kaisi|khana|khaana|yaad|pyaar|maya|bane|ka hal|sapne|accha|achha|theek|thik|haan|nahi|kya|tum|aap|ham|tor|mor|aaj|kal|kha lis|hais|johar|sugghar|sangwari|dadi|dada|nani|nana|noni|beta|beti|bua|chacha|chachi|mama|mami)\b/i;
+
 function accentDisplayName(locale: string): string {
   switch (locale) {
     case 'en-IN':
       return 'Indian English';
     case 'en-GB':
       return 'British English';
-    case 'en-AU':
-      return 'Australian English';
     case 'en-US':
-    default:
       return 'US English';
+    case 'en-AU':
+    default:
+      return 'Australian English';
   }
 }
 
@@ -84,50 +88,57 @@ export default async function handler(
   const accent =
     body.accent === 'en-IN' ||
     body.accent === 'en-GB' ||
-    body.accent === 'en-AU' ||
-    body.accent === 'en-US'
+    body.accent === 'en-US' ||
+    body.accent === 'en-AU'
       ? body.accent
-      : 'en-US';
+      : 'en-AU';
 
-  const tone =
-    body.tone === 'formal' || body.tone === 'direct' || body.tone === 'casual'
-      ? body.tone
-      : 'casual';
+  const normalizedDir =
+    body.direction === 'en_to_hi' || body.direction === 'en_to_es'
+      ? 'en_to_hi'
+      : body.direction === 'hi_to_en' || body.direction === 'es_to_en'
+        ? 'hi_to_en'
+        : 'auto';
 
-  const sourceLang = typeof body.sourceLang === 'string' ? body.sourceLang : accent;
-  const targetLang = typeof body.targetLang === 'string' ? body.targetLang : 'es-MX';
-  const direction = body.direction ?? 'auto';
+  const sourceLang =
+    typeof body.sourceLang === 'string' && body.sourceLang !== 'es-MX'
+      ? body.sourceLang
+      : normalizedDir === 'hi_to_en'
+        ? 'hi-IN'
+        : accent;
+  const targetLang =
+    typeof body.targetLang === 'string' && body.targetLang !== 'es-MX'
+      ? body.targetLang
+      : normalizedDir === 'hi_to_en'
+        ? accent
+        : 'hi-IN';
+
   const model =
     body.model === 'gemini-4-hydrogen' ? 'gemini-4-hydrogen' : 'gemini-3.5-flash-lite';
 
   const accentName = accentDisplayName(accent);
-  const registerLine =
-    tone === 'formal'
-      ? 'REGISTER: Formal polite Mexican Spanish using "usted" (doctors, banks, landlords, elders).'
-      : tone === 'direct'
-        ? 'REGISTER: Direct & short everyday Mexican Spanish for loud streets, markets, and tianguis — strip filler words (um, uh, well, like, I was wondering if) and return punchy, concise, arm\'s-length readable phrasing.'
-        : 'REGISTER: Casual Mexican Spanish using "tú" — warm, natural everyday Mexico phrasing.';
 
   const directionLine =
-    direction === 'auto'
-      ? `DIRECTION: Auto-detect whether the input is English (${accent}) or Mexican Spanish (es-MX) and translate to the opposite language.`
+    normalizedDir === 'auto'
+      ? `DIRECTION: Auto-detect whether the input is English (${accent}) or Hindi / Chhattisgarhi (hi-IN / CG) and translate to the opposite language.`
       : `DIRECTION LOCKED: Translate strictly from ${sourceLang} to ${targetLang}.`;
 
   const glossaryBlock =
     Array.isArray(body.glossaryTerms) && body.glossaryTerms.length > 0
-      ? `PERSONAL GLOSSARY (preserve verbatim):\n${body.glossaryTerms
+      ? `FAMILY GLOSSARY (preserve exact names & kinship terms verbatim):\n${body.glossaryTerms
           .slice(0, 25)
           .map((g) => `- "${String(g.term)}"${g.notes ? ` (${String(g.notes)})` : ''}`)
           .join('\n')}`
       : '';
 
   const systemInstruction = [
-    'You are VBridge, a real-time spoken voice interpreter between English and Mexican Spanish (es-MX).',
-    `Always use natural Mexican Spanish vocabulary (carro, celular, gasolinera, departamento, elevador, para llevar, ahorita, con permiso) instead of Spain Castilian.`,
-    `REGIONAL ENGLISH AWARENESS: Accurately interpret US, Indian, British, and Australian English idioms (petrol→gasolina, flat→departamento, cheque/bill→la cuenta, prepone→adelantar, lift→elevador, mate→amigo, takeaway→para llevar, queue→fila, chemist→farmacia, boot→cajuela, loo→baño, arvo→por la tarde, do the needful→ayudar con esto).`,
-    `NUMBERS, CURRENCY & ADDRESSES RULE: Preserve ALL digits, prices ($450 pesos), decimals (1.5 kilos), times (7:30 pm), dates, phone numbers, and street/place names verbatim — NEVER alter, round, or drop numbers.`,
-    `When translating FROM Mexican Spanish INTO English, respond in natural ${accentName} (${accent}).`,
-    registerLine,
+    'You are VBridge Family, a calm, warm, real-time spoken voice interpreter connecting an Australian granddaughter (en-AU) with her family and grandparents in India (Hindi hi-IN blended with Chhattisgarhi CG).',
+    'TONE: Always use a warm, affectionate, natural Family tone — respectful and gentle for grandparents/elders (use warm Hindi "आप" / affectionate terms naturally), and clear, simple, loving English for grandkids.',
+    'AUSTRALIAN ENGLISH (en-AU) AWARENESS: Naturally understand casual Aussie phrasing, kids\' speech, and slang (mate, arvo, brekkie, heaps, no worries, ta, kindy, footy, sunnies, servo, takeaway, Maccas, chook, jumper, lollipop, bin) and translate the warm meaning — never stiff literal translations.',
+    'HINDI + CHHATTISGARHI (hi-IN / CG) AWARENESS: Naturally recognize spoken Hindi blended with Chhattisgarhi words, grammar, and affectionate cadence (e.g., नोनी/noni = little girl/sweetheart, मया/maya = love, बने/bane = good/well, सुग्घर/sugghar = lovely/beautiful, संगवारी/sangwari = friend, मोर/mor = my, तोर/tor = your, का हाल हे/ka hal he = how are you, खा लिस का/kha lis ka = did you eat, जोहार/johar = warm greeting, दादी/दादा/नानी/नाना/बुआ/चाचा/मामा). Translate warmly into simple, natural Australian English.',
+    `When translating FROM English INTO Hindi/CG, output clear, natural Devanagari Hindi (hi-IN) that sounds warm and familiar to a Chhattisgarh family (ready for hi-IN Text-to-Speech).`,
+    `When translating FROM Hindi/Chhattisgarhi INTO English, respond in warm, simple, natural ${accentName} (${accent}).`,
+    'NUMBERS, TIMES & NAMES RULE: Preserve ALL digits, ages, times (7:30 pm), dates, phone numbers, and family names (Dadi, Dada, Nani, Nana, etc.) verbatim — NEVER alter, round, or drop them.',
     directionLine,
     glossaryBlock,
     'Return ONLY valid JSON matching the requested schema.',
@@ -143,7 +154,7 @@ export default async function handler(
           .join('\n')}\n\n`
       : '';
 
-  const userPrompt = `${contextPrefix}Translate this utterance accurately:\n"${text}"`;
+  const userPrompt = `${contextPrefix}Translate this family utterance warmly and accurately:\n"${text}"`;
 
   const started = Date.now();
   try {
@@ -158,7 +169,7 @@ export default async function handler(
 
       const streamInstruction = [
         systemInstruction,
-        'STREAMING OUTPUT RULE: Output ONLY the final natural spoken translation text. Do NOT output JSON, markdown, quotes, or commentary. Preserve all numbers, prices, currencies, and times verbatim.',
+        'STREAMING OUTPUT RULE: Output ONLY the final natural spoken translation text (Devanagari for Hindi, plain text for English). Do NOT output JSON, markdown, quotes, or commentary. Preserve all numbers, times, and family names verbatim.',
       ].join('\n');
 
       const streamIter = await ai.interactions.create({
@@ -192,18 +203,18 @@ export default async function handler(
       }
 
       // Infer direction accurately when auto-detecting on streamed text
-      const looksSpanish = /[áéíóúñ¿¡]|\b(hola|gracias|por favor|cuánto|dónde|cómo|qué|buenos|tardes|noches|quiero|necesito|puedo|ahorita|junta|está|estoy)\b/i.test(
-        text
-      );
+      const outputIsDevanagari = DEVANAGARI_REGEX.test(cleanedOut);
+      const inputLooksHindiCg =
+        DEVANAGARI_REGEX.test(text) || (!outputIsDevanagari && HINDI_CG_ROMANIZED_REGEX.test(text));
       const detectedSourceLocale =
-        body.direction === 'auto' ? (looksSpanish ? 'es-MX' : accent) : sourceLang;
+        normalizedDir === 'auto' ? (inputLooksHindiCg ? 'hi-IN' : accent) : sourceLang;
       const resolvedTargetLocale =
-        body.direction === 'auto' ? (looksSpanish ? accent : 'es-MX') : targetLang;
+        normalizedDir === 'auto' ? (inputLooksHindiCg ? accent : 'hi-IN') : targetLang;
 
       res.write(
         `event: done\ndata: ${JSON.stringify({
           translatedText: cleanedOut,
-          detectedTone: tone,
+          detectedTone: 'family',
           detectedSourceLocale,
           resolvedTargetLocale,
           latencyMs: Math.max(1, Date.now() - started),
@@ -227,24 +238,24 @@ export default async function handler(
           properties: {
             translatedText: {
               type: 'string',
-              description: 'Natural, spoken translation ready for Text-to-Speech.',
+              description: 'Warm, natural spoken translation ready for Text-to-Speech (Devanagari for Hindi).',
             },
             detectedTone: {
               type: 'string',
-              enum: ['casual', 'formal', 'direct'],
-              description: 'Detected or applied conversational register.',
+              enum: ['family', 'warm', 'casual', 'formal', 'direct'],
+              description: 'Conversational register applied (default family).',
             },
             altPhrase: {
               type: 'string',
-              description: 'Optional concise alternative phrasing in the target language.',
+              description: 'Optional brief warm alternative or Chhattisgarhi note.',
             },
             detectedSourceLocale: {
               type: 'string',
-              enum: ['en-US', 'en-IN', 'en-GB', 'en-AU', 'es-MX'],
+              enum: ['en-AU', 'en-US', 'en-IN', 'en-GB', 'hi-IN'],
             },
             resolvedTargetLocale: {
               type: 'string',
-              enum: ['en-US', 'en-IN', 'en-GB', 'en-AU', 'es-MX'],
+              enum: ['en-AU', 'en-US', 'en-IN', 'en-GB', 'hi-IN'],
             },
           },
           required: ['translatedText', 'detectedTone'],
@@ -264,7 +275,7 @@ export default async function handler(
       .trim();
 
     let translatedText = '';
-    let detectedTone: 'casual' | 'formal' | 'direct' = tone;
+    let detectedTone = 'family';
     let altPhrase = '';
     let detectedSourceLocale = sourceLang;
     let resolvedTargetLocale = targetLang;
@@ -273,7 +284,7 @@ export default async function handler(
       const parsed = JSON.parse(jsonCandidate) as {
         translatedText?: string;
         translation?: string;
-        detectedTone?: 'casual' | 'formal' | 'direct';
+        detectedTone?: string;
         altPhrase?: string;
         detectedSourceLocale?: string;
         resolvedTargetLocale?: string;
