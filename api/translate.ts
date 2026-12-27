@@ -14,7 +14,7 @@ interface TranslateBody {
   tone?: 'family' | 'warm' | 'casual' | 'formal' | 'direct';
   sourceLang?: string;
   targetLang?: string;
-  model?: 'gemini-3.5-flash-lite' | 'gemini-4-hydrogen';
+  model?: 'gemini-2.5-flash-lite' | 'gemini-2.5-flash' | 'gemini-4-hydrogen';
   stream?: boolean;
   rollingContext?: Array<{ speaker: string; source: string; translated: string }>;
   glossaryTerms?: Array<{ term: string; notes?: string }>;
@@ -114,7 +114,11 @@ export default async function handler(
         : 'hi-IN';
 
   const model =
-    body.model === 'gemini-4-hydrogen' ? 'gemini-4-hydrogen' : 'gemini-3.5-flash-lite';
+    body.model === 'gemini-4-hydrogen'
+      ? 'gemini-4-hydrogen'
+      : body.model === 'gemini-2.5-flash'
+        ? 'gemini-2.5-flash'
+        : 'gemini-2.5-flash-lite';
 
   const accentName = accentDisplayName(accent);
 
@@ -172,63 +176,73 @@ export default async function handler(
         'STREAMING OUTPUT RULE: Output ONLY the final natural spoken translation text (Devanagari for Hindi, plain text for English). Do NOT output JSON, markdown, quotes, or commentary. Preserve all numbers, times, and family names verbatim.',
       ].join('\n');
 
-      const streamIter = await ai.interactions.create({
-        model,
-        input: userPrompt,
-        system_instruction: streamInstruction,
-        generation_config: { thinking_level: 'minimal', temperature: 0.2 },
-        stream: true,
-        store: false,
-      });
+      try {
+        const streamIter = await ai.interactions.create({
+          model,
+          input: userPrompt,
+          system_instruction: streamInstruction,
+          generation_config: { temperature: 0.2 },
+          stream: true,
+          store: false,
+        });
 
-      let fullText = '';
-      for await (const chunk of streamIter as AsyncIterable<{
-        event_type?: string;
-        delta?: { type?: string; text?: string };
-      }>) {
-        if (chunk?.event_type === 'content.delta' && chunk.delta?.type === 'text' && chunk.delta.text) {
-          const piece = chunk.delta.text;
-          fullText += piece;
-          res.write(`event: delta\ndata: ${JSON.stringify({ delta: piece })}\n\n`);
+        let fullText = '';
+        for await (const chunk of streamIter as AsyncIterable<{
+          event_type?: string;
+          delta?: { type?: string; text?: string };
+        }>) {
+          if (chunk?.event_type === 'content.delta' && chunk.delta?.type === 'text' && chunk.delta.text) {
+            const piece = chunk.delta.text;
+            fullText += piece;
+            res.write(`event: delta\ndata: ${JSON.stringify({ delta: piece })}\n\n`);
+          }
         }
-      }
 
-      const cleanedOut = sanitizeOutputText(fullText);
-      if (!cleanedOut) {
+        const cleanedOut = sanitizeOutputText(fullText);
+        if (!cleanedOut) {
+          res.write(
+            `event: error\ndata: ${JSON.stringify({ error: 'Gemini returned an empty translation stream. Please tap Retry.' })}\n\n`
+          );
+          res.end();
+          return;
+        }
+
+        // Infer direction accurately when auto-detecting on streamed text
+        const outputIsDevanagari = DEVANAGARI_REGEX.test(cleanedOut);
+        const inputLooksHindiCg =
+          DEVANAGARI_REGEX.test(text) || (!outputIsDevanagari && HINDI_CG_ROMANIZED_REGEX.test(text));
+        const detectedSourceLocale =
+          normalizedDir === 'auto' ? (inputLooksHindiCg ? 'hi-IN' : accent) : sourceLang;
+        const resolvedTargetLocale =
+          normalizedDir === 'auto' ? (inputLooksHindiCg ? accent : 'hi-IN') : targetLang;
+
         res.write(
-          `event: error\ndata: ${JSON.stringify({ error: 'Translation unavailable, please try again.' })}\n\n`
+          `event: done\ndata: ${JSON.stringify({
+            translatedText: cleanedOut,
+            detectedTone: 'family',
+            detectedSourceLocale,
+            resolvedTargetLocale,
+            latencyMs: Math.max(1, Date.now() - started),
+          })}\n\n`
+        );
+        res.end();
+        return;
+      } catch (streamErr) {
+        const rawMsg = streamErr instanceof Error ? streamErr.message : 'Upstream Gemini stream failed';
+        console.error(`[translate:stream] failed model=${model} error=${rawMsg}`);
+        res.write(
+          `event: error\ndata: ${JSON.stringify({ error: 'Translation service error — please tap Retry.' })}\n\n`
         );
         res.end();
         return;
       }
-
-      // Infer direction accurately when auto-detecting on streamed text
-      const outputIsDevanagari = DEVANAGARI_REGEX.test(cleanedOut);
-      const inputLooksHindiCg =
-        DEVANAGARI_REGEX.test(text) || (!outputIsDevanagari && HINDI_CG_ROMANIZED_REGEX.test(text));
-      const detectedSourceLocale =
-        normalizedDir === 'auto' ? (inputLooksHindiCg ? 'hi-IN' : accent) : sourceLang;
-      const resolvedTargetLocale =
-        normalizedDir === 'auto' ? (inputLooksHindiCg ? accent : 'hi-IN') : targetLang;
-
-      res.write(
-        `event: done\ndata: ${JSON.stringify({
-          translatedText: cleanedOut,
-          detectedTone: 'family',
-          detectedSourceLocale,
-          resolvedTargetLocale,
-          latencyMs: Math.max(1, Date.now() - started),
-        })}\n\n`
-      );
-      res.end();
-      return;
     }
 
     const interaction = await ai.interactions.create({
       model,
       input: userPrompt,
       system_instruction: systemInstruction,
-      generation_config: { thinking_level: 'minimal', temperature: 0.2 },
+      generation_config: { temperature: 0.2 },
       store: false,
       response_format: {
         type: 'text',

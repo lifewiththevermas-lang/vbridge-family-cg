@@ -113,8 +113,8 @@ export default async function handler(
   try {
     const ai = new GoogleGenAI({ apiKey });
     const interaction = await ai.interactions.create({
-      model: 'gemini-3.5-flash-lite',
-      generation_config: { thinking_level: 'minimal', temperature: 0.2 },
+      model: 'gemini-2.5-flash-lite',
+      generation_config: { temperature: 0.2 },
       store: false,
       system_instruction: [
         'You are VBridge Family, a calm, warm spoken voice interpreter for an Australian granddaughter (en-AU) and her family in India speaking Hindi blended with Chhattisgarhi (hi-IN / CG).',

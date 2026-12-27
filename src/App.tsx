@@ -127,16 +127,16 @@ function loadUserHistory(user: AuthUser | null): TranscriptTurn[] {
 
 const MODEL_OPTIONS: DropdownOption<GeminiModelId>[] = [
   {
-    value: 'gemini-3.5-flash-lite',
-    label: 'Gemini 3.5 Flash-Lite',
+    value: 'gemini-2.5-flash-lite',
+    label: 'Gemini 2.5 Flash-Lite',
     badge: 'Fastest',
     description: 'Low-latency real-time translation with accent awareness.',
   },
   {
-    value: 'gemini-4-hydrogen',
-    label: 'Gemini 4 Hydrogen',
+    value: 'gemini-2.5-flash',
+    label: 'Gemini 2.5 Flash',
     badge: 'Balanced',
-    description: 'Higher nuance for idioms, medical, or formal phrasing.',
+    description: 'Higher nuance for family idioms and Chhattisgarhi phrasing.',
   },
 ];
 
@@ -2656,7 +2656,11 @@ export function App(): React.ReactElement {
       {/* =================================================================
           MICRO FOOTER (1 compact line, never pushes viewport)
          ================================================================= */}
-      <footer className="shrink-0 w-full max-w-full min-w-0 overflow-hidden flex items-center justify-center gap-1.5 text-[9.5px] sm:text-[10px] vb-text-muted leading-none py-0.5">
+      <footer
+        className={`shrink-0 w-full max-w-full min-w-0 overflow-hidden flex items-center justify-center gap-1.5 text-[9.5px] sm:text-[10px] vb-text-muted leading-relaxed py-0.5 ${
+          uiLang === 'hi' ? 'font-devanagari' : ''
+        }`}
+      >
         <span className="truncate text-center">{t.app.footerDisclaimer}</span>
         {adminDeviceEnrolled && (
           <button

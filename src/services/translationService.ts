@@ -353,7 +353,7 @@ export class GeminiTranslationAdapter implements TranslationAdapter {
   private readonly apiKey: string;
   private readonly model: GeminiModelId;
 
-  constructor(apiKey: string, model: GeminiModelId = 'gemini-3.5-flash-lite') {
+  constructor(apiKey: string, model: GeminiModelId = 'gemini-2.5-flash-lite') {
     this.apiKey = apiKey.trim();
     this.model = model;
   }
@@ -371,7 +371,7 @@ export class GeminiTranslationAdapter implements TranslationAdapter {
       model: this.model,
       input: userPrompt,
       system_instruction: systemInstruction,
-      generation_config: { thinking_level: 'minimal', temperature: 0.2 },
+      generation_config: { temperature: 0.2 },
       store: false,
       response_format: {
         type: 'text',

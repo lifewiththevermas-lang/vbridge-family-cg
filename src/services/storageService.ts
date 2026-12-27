@@ -22,7 +22,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
   reducedMotion: false,
   geminiApiKey: '',
-  geminiModel: 'gemini-3.5-flash-lite',
+  geminiModel: 'gemini-2.5-flash-lite',
   ttsRate: 0.95,
   grandmaTtsRate: 0.85,
   autoSpeak: true,
@@ -83,7 +83,7 @@ class StorageService {
 
   getSettings(): AppSettings {
     const stored = safeReadJson<Partial<AppSettings>>(STORAGE_KEYS.SETTINGS, {});
-    return {
+    const merged: AppSettings = {
       ...DEFAULT_SETTINGS,
       ...stored,
       preferredVoices: {
@@ -91,6 +91,11 @@ class StorageService {
         ...(stored.preferredVoices ?? {}),
       },
     };
+    // Migrate legacy invalid model id from older localStorage snapshots
+    if ((merged.geminiModel as string) === 'gemini-3.5-flash-lite') {
+      merged.geminiModel = 'gemini-2.5-flash-lite';
+    }
+    return merged;
   }
 
   saveSettings(settings: AppSettings): void {

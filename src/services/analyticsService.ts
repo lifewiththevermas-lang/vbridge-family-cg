@@ -82,6 +82,7 @@ const MAX_LOCAL_EVENTS = 300;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 let supabaseTableMissing = false;
+let supabaseInsertBlocked = false;
 const hashedUserKeyCache = new Map<string, string>();
 
 export function mapMexicoToneToUsageTone(tone?: MexicoTone | null): UsageTone | undefined {
@@ -267,18 +268,31 @@ class AnalyticsService {
 
       appendLocalEvent(record);
 
+      // Skip remote Supabase insert for unauthenticated/guest sessions or once RLS/401 blocks it
       if (
         !isSupabaseConfigured ||
         !supabase ||
         supabaseTableMissing ||
+        supabaseInsertBlocked ||
+        !params.user ||
+        params.user.role === 'guest' ||
         (typeof navigator !== 'undefined' && navigator.onLine === false)
       ) {
         return;
       }
 
-      const { error } = await supabase.from('usage_events').insert(record);
-      if (error && isMissingTableError(error)) {
-        supabaseTableMissing = true;
+      const { error, status } = await supabase.from('usage_events').insert(record);
+      if (error) {
+        if (isMissingTableError(error)) {
+          supabaseTableMissing = true;
+        } else if (
+          status === 401 ||
+          status === 403 ||
+          String(error.code ?? '') === '42501' ||
+          String(error.message ?? '').toLowerCase().includes('row-level security')
+        ) {
+          supabaseInsertBlocked = true;
+        }
       }
     } catch {
       // Strictly silent — analytics must never throw or emit console errors
