@@ -177,22 +177,19 @@ export default async function handler(
       ].join('\n');
 
       try {
-        const streamIter = await ai.interactions.create({
+        const streamIter = await ai.models.generateContentStream({
           model,
-          input: userPrompt,
-          system_instruction: streamInstruction,
-          generation_config: { temperature: 0.2 },
-          stream: true,
-          store: false,
+          contents: userPrompt,
+          config: {
+            systemInstruction: streamInstruction,
+            temperature: 0.2,
+          },
         });
 
         let fullText = '';
-        for await (const chunk of streamIter as AsyncIterable<{
-          event_type?: string;
-          delta?: { type?: string; text?: string };
-        }>) {
-          if (chunk?.event_type === 'content.delta' && chunk.delta?.type === 'text' && chunk.delta.text) {
-            const piece = chunk.delta.text;
+        for await (const chunk of streamIter) {
+          const piece = chunk?.text ?? '';
+          if (piece) {
             fullText += piece;
             res.write(`event: delta\ndata: ${JSON.stringify({ delta: piece })}\n\n`);
           }
@@ -238,16 +235,14 @@ export default async function handler(
       }
     }
 
-    const interaction = await ai.interactions.create({
+    const response = await ai.models.generateContent({
       model,
-      input: userPrompt,
-      system_instruction: systemInstruction,
-      generation_config: { temperature: 0.2 },
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
+      contents: userPrompt,
+      config: {
+        systemInstruction,
+        temperature: 0.2,
+        responseMimeType: 'application/json',
+        responseJsonSchema: {
           type: 'object',
           properties: {
             translatedText: {
@@ -277,7 +272,7 @@ export default async function handler(
       },
     });
 
-    const rawText = interaction.output_text?.trim() ?? '';
+    const rawText = response.text?.trim() ?? '';
     if (!rawText) {
       res.status(502).json({ error: 'Gemini returned an empty response.' });
       return;

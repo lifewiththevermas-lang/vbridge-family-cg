@@ -112,35 +112,38 @@ export default async function handler(
   const uploadBytes = Math.round((audioBase64.length * 3) / 4);
   try {
     const ai = new GoogleGenAI({ apiKey });
-    const interaction = await ai.interactions.create({
+    const response = await ai.models.generateContent({
       model: 'gemini-2.5-flash-lite',
-      generation_config: { temperature: 0.2 },
-      store: false,
-      system_instruction: [
-        'You are VBridge Family, a calm, warm spoken voice interpreter for an Australian granddaughter (en-AU) and her family in India speaking Hindi blended with Chhattisgarhi (hi-IN / CG).',
-        directionRule,
-        'Always use a warm, affectionate Family tone — respectful for grandparents and simple, loving for kids.',
-        'Understand casual Aussie phrasing/slang (mate, arvo, brekkie, heaps, no worries, kindy, footy, ta) AND Chhattisgarhi words/cadence (नोनी, दादी, मया, बने, सुग्घर, संगवारी, मोर, तोर, का हाल हे, खा लिस का, जोहार) naturally.',
-        'Preserve ALL numbers, ages, times, dates, and family names verbatim.',
-        'If the audio contains only silence or unintelligible background noise, return empty transcript and empty translatedText (never hallucinate speech).',
-        'Optionally provide 1-2 short, warm suggested family replies in Devanagari Hindi (hi-IN) when the audio was Hindi/CG, or in simple English (en-AU) when the audio was English.',
-        'Return ONLY valid JSON matching the requested schema.',
-      ].join('\n'),
-      input: [
+      contents: [
         {
-          type: 'text',
-          text: 'Transcribe the spoken family audio or WhatsApp voice note accurately, detect source/target locales, and translate warmly in one step.',
-        },
-        {
-          type: 'audio',
-          data: audioBase64,
-          mime_type: mimeType,
+          role: 'user',
+          parts: [
+            {
+              text: 'Transcribe the spoken family audio or WhatsApp voice note accurately, detect source/target locales, and translate warmly in one step.',
+            },
+            {
+              inlineData: {
+                data: audioBase64,
+                mimeType,
+              },
+            },
+          ],
         },
       ],
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
+      config: {
+        temperature: 0.2,
+        systemInstruction: [
+          'You are VBridge Family, a calm, warm spoken voice interpreter for an Australian granddaughter (en-AU) and her family in India speaking Hindi blended with Chhattisgarhi (hi-IN / CG).',
+          directionRule,
+          'Always use a warm, affectionate Family tone — respectful for grandparents and simple, loving for kids.',
+          'Understand casual Aussie phrasing/slang (mate, arvo, brekkie, heaps, no worries, kindy, footy, ta) AND Chhattisgarhi words/cadence (नोनी, दादी, मया, बने, सुग्घर, संगवारी, मोर, तोर, का हाल हे, खा लिस का, जोहार) naturally.',
+          'Preserve ALL numbers, ages, times, dates, and family names verbatim.',
+          'If the audio contains only silence or unintelligible background noise, return empty transcript and empty translatedText (never hallucinate speech).',
+          'Optionally provide 1-2 short, warm suggested family replies in Devanagari Hindi (hi-IN) when the audio was Hindi/CG, or in simple English (en-AU) when the audio was English.',
+          'Return ONLY valid JSON matching the requested schema.',
+        ].join('\n'),
+        responseMimeType: 'application/json',
+        responseJsonSchema: {
           type: 'object',
           properties: {
             transcript: { type: 'string' },
@@ -167,7 +170,7 @@ export default async function handler(
       },
     });
 
-    const rawText = interaction.output_text?.trim() ?? '';
+    const rawText = response.text?.trim() ?? '';
     const latencyMs = Math.max(1, Date.now() - started);
     if (!rawText) {
       res.status(502).json({ error: 'Translation unavailable, please try again.' });
