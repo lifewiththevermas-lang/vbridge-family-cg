@@ -161,8 +161,12 @@ export default async function handler(
   const userPrompt = `${contextPrefix}Translate this family utterance warmly and accurately:\n"${text}"`;
 
   const started = Date.now();
+  const candidateModels = Array.from(
+    new Set([model, 'gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'])
+  );
+
   try {
-    const ai = new GoogleGenAI({ apiKey });
+    const ai = new GoogleGenAI({ apiKey, apiVersion: 'v1beta' });
 
     // Low-latency SSE streaming path: first words land in < 1s in 1:1 Output Card
     if (body.stream === true && typeof res.write === 'function') {
@@ -176,101 +180,141 @@ export default async function handler(
         'STREAMING OUTPUT RULE: Output ONLY the final natural spoken translation text (Devanagari for Hindi, plain text for English). Do NOT output JSON, markdown, quotes, or commentary. Preserve all numbers, times, and family names verbatim.',
       ].join('\n');
 
-      try {
-        const streamIter = await ai.models.generateContentStream({
-          model,
-          contents: userPrompt,
-          config: {
-            systemInstruction: streamInstruction,
-            temperature: 0.2,
-          },
-        });
+      let lastStreamErr: unknown = null;
+      for (const activeModel of candidateModels) {
+        try {
+          const streamIter = await ai.models.generateContentStream({
+            model: activeModel,
+            contents: userPrompt,
+            config: {
+              systemInstruction: streamInstruction,
+              temperature: 0.2,
+            },
+          });
 
-        let fullText = '';
-        for await (const chunk of streamIter) {
-          const piece = chunk?.text ?? '';
-          if (piece) {
-            fullText += piece;
-            res.write(`event: delta\ndata: ${JSON.stringify({ delta: piece })}\n\n`);
+          let fullText = '';
+          for await (const chunk of streamIter) {
+            const piece = chunk?.text ?? '';
+            if (piece) {
+              fullText += piece;
+              res.write(`event: delta\ndata: ${JSON.stringify({ delta: piece })}\n\n`);
+            }
           }
-        }
 
-        const cleanedOut = sanitizeOutputText(fullText);
-        if (!cleanedOut) {
+          const cleanedOut = sanitizeOutputText(fullText);
+          if (!cleanedOut) {
+            res.write(
+              `event: error\ndata: ${JSON.stringify({ error: 'Gemini returned an empty translation stream. Please tap Retry.' })}\n\n`
+            );
+            res.end();
+            return;
+          }
+
+          // Infer direction accurately when auto-detecting on streamed text
+          const outputIsDevanagari = DEVANAGARI_REGEX.test(cleanedOut);
+          const inputLooksHindiCg =
+            DEVANAGARI_REGEX.test(text) || (!outputIsDevanagari && HINDI_CG_ROMANIZED_REGEX.test(text));
+          const detectedSourceLocale =
+            normalizedDir === 'auto' ? (inputLooksHindiCg ? 'hi-IN' : accent) : sourceLang;
+          const resolvedTargetLocale =
+            normalizedDir === 'auto' ? (inputLooksHindiCg ? accent : 'hi-IN') : targetLang;
+
           res.write(
-            `event: error\ndata: ${JSON.stringify({ error: 'Gemini returned an empty translation stream. Please tap Retry.' })}\n\n`
+            `event: done\ndata: ${JSON.stringify({
+              translatedText: cleanedOut,
+              detectedTone: 'family',
+              detectedSourceLocale,
+              resolvedTargetLocale,
+              latencyMs: Math.max(1, Date.now() - started),
+            })}\n\n`
           );
           res.end();
           return;
+        } catch (streamErr) {
+          lastStreamErr = streamErr;
+          const errStatus =
+            (streamErr as { status?: number; statusCode?: number })?.status ??
+            (streamErr as { status?: number; statusCode?: number })?.statusCode;
+          const rawMsg = streamErr instanceof Error ? streamErr.message : 'Upstream Gemini stream failed';
+          console.error(`[translate:stream] failed model=${activeModel} status=${errStatus ?? 'unknown'} error=${rawMsg}`);
+          if (errStatus === 404) {
+            continue;
+          }
+          break;
         }
+      }
 
-        // Infer direction accurately when auto-detecting on streamed text
-        const outputIsDevanagari = DEVANAGARI_REGEX.test(cleanedOut);
-        const inputLooksHindiCg =
-          DEVANAGARI_REGEX.test(text) || (!outputIsDevanagari && HINDI_CG_ROMANIZED_REGEX.test(text));
-        const detectedSourceLocale =
-          normalizedDir === 'auto' ? (inputLooksHindiCg ? 'hi-IN' : accent) : sourceLang;
-        const resolvedTargetLocale =
-          normalizedDir === 'auto' ? (inputLooksHindiCg ? accent : 'hi-IN') : targetLang;
+      const finalStatus =
+        (lastStreamErr as { status?: number; statusCode?: number })?.status ??
+        (lastStreamErr as { status?: number; statusCode?: number })?.statusCode;
+      res.write(
+        `event: error\ndata: ${JSON.stringify({
+          error:
+            finalStatus === 429
+              ? 'Rate limited — please wait a few seconds and tap Retry.'
+              : 'Translation service error — please tap Retry.',
+        })}\n\n`
+      );
+      res.end();
+      return;
+    }
 
-        res.write(
-          `event: done\ndata: ${JSON.stringify({
-            translatedText: cleanedOut,
-            detectedTone: 'family',
-            detectedSourceLocale,
-            resolvedTargetLocale,
-            latencyMs: Math.max(1, Date.now() - started),
-          })}\n\n`
-        );
-        res.end();
-        return;
-      } catch (streamErr) {
-        const rawMsg = streamErr instanceof Error ? streamErr.message : 'Upstream Gemini stream failed';
-        console.error(`[translate:stream] failed model=${model} error=${rawMsg}`);
-        res.write(
-          `event: error\ndata: ${JSON.stringify({ error: 'Translation service error — please tap Retry.' })}\n\n`
-        );
-        res.end();
-        return;
+    let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
+    let lastErr: unknown = null;
+    for (const activeModel of candidateModels) {
+      try {
+        response = await ai.models.generateContent({
+          model: activeModel,
+          contents: userPrompt,
+          config: {
+            systemInstruction,
+            temperature: 0.2,
+            responseMimeType: 'application/json',
+            responseJsonSchema: {
+              type: 'object',
+              properties: {
+                translatedText: {
+                  type: 'string',
+                  description: 'Warm, natural spoken translation ready for Text-to-Speech (Devanagari for Hindi).',
+                },
+                detectedTone: {
+                  type: 'string',
+                  enum: ['family', 'warm', 'casual', 'formal', 'direct'],
+                  description: 'Conversational register applied (default family).',
+                },
+                altPhrase: {
+                  type: 'string',
+                  description: 'Optional brief warm alternative or Chhattisgarhi note.',
+                },
+                detectedSourceLocale: {
+                  type: 'string',
+                  enum: ['en-AU', 'en-US', 'en-IN', 'en-GB', 'hi-IN'],
+                },
+                resolvedTargetLocale: {
+                  type: 'string',
+                  enum: ['en-AU', 'en-US', 'en-IN', 'en-GB', 'hi-IN'],
+                },
+              },
+              required: ['translatedText', 'detectedTone'],
+            },
+          },
+        });
+        break;
+      } catch (err) {
+        lastErr = err;
+        const errStatus =
+          (err as { status?: number; statusCode?: number })?.status ??
+          (err as { status?: number; statusCode?: number })?.statusCode;
+        const rawMsg = err instanceof Error ? err.message : 'Unknown upstream error';
+        console.error(`[translate] failed model=${activeModel} status=${errStatus ?? 'unknown'} error=${rawMsg}`);
+        if (errStatus === 404) continue;
+        throw err;
       }
     }
 
-    const response = await ai.models.generateContent({
-      model,
-      contents: userPrompt,
-      config: {
-        systemInstruction,
-        temperature: 0.2,
-        responseMimeType: 'application/json',
-        responseJsonSchema: {
-          type: 'object',
-          properties: {
-            translatedText: {
-              type: 'string',
-              description: 'Warm, natural spoken translation ready for Text-to-Speech (Devanagari for Hindi).',
-            },
-            detectedTone: {
-              type: 'string',
-              enum: ['family', 'warm', 'casual', 'formal', 'direct'],
-              description: 'Conversational register applied (default family).',
-            },
-            altPhrase: {
-              type: 'string',
-              description: 'Optional brief warm alternative or Chhattisgarhi note.',
-            },
-            detectedSourceLocale: {
-              type: 'string',
-              enum: ['en-AU', 'en-US', 'en-IN', 'en-GB', 'hi-IN'],
-            },
-            resolvedTargetLocale: {
-              type: 'string',
-              enum: ['en-AU', 'en-US', 'en-IN', 'en-GB', 'hi-IN'],
-            },
-          },
-          required: ['translatedText', 'detectedTone'],
-        },
-      },
-    });
+    if (!response) {
+      throw lastErr ?? new Error('No Gemini model succeeded');
+    }
 
     const rawText = response.text?.trim() ?? '';
     if (!rawText) {

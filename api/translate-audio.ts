@@ -110,65 +110,87 @@ export default async function handler(
 
   const started = Date.now();
   const uploadBytes = Math.round((audioBase64.length * 3) / 4);
+  const candidateModels = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'];
   try {
-    const ai = new GoogleGenAI({ apiKey });
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash-lite',
-      contents: [
-        {
-          role: 'user',
-          parts: [
+    const ai = new GoogleGenAI({ apiKey, apiVersion: 'v1beta' });
+    let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
+    let lastErr: unknown = null;
+    for (const activeModel of candidateModels) {
+      try {
+        response = await ai.models.generateContent({
+          model: activeModel,
+          contents: [
             {
-              text: 'Transcribe the spoken family audio or WhatsApp voice note accurately, detect source/target locales, and translate warmly in one step.',
-            },
-            {
-              inlineData: {
-                data: audioBase64,
-                mimeType,
-              },
+              role: 'user',
+              parts: [
+                {
+                  text: 'Transcribe the spoken family audio or WhatsApp voice note accurately, detect source/target locales, and translate warmly in one step.',
+                },
+                {
+                  inlineData: {
+                    data: audioBase64,
+                    mimeType,
+                  },
+                },
+              ],
             },
           ],
-        },
-      ],
-      config: {
-        temperature: 0.2,
-        systemInstruction: [
-          'You are VBridge Family, a calm, warm spoken voice interpreter for an Australian granddaughter (en-AU) and her family in India speaking Hindi blended with Chhattisgarhi (hi-IN / CG).',
-          directionRule,
-          'Always use a warm, affectionate Family tone — respectful for grandparents and simple, loving for kids.',
-          'Understand casual Aussie phrasing/slang (mate, arvo, brekkie, heaps, no worries, kindy, footy, ta) AND Chhattisgarhi words/cadence (नोनी, दादी, मया, बने, सुग्घर, संगवारी, मोर, तोर, का हाल हे, खा लिस का, जोहार) naturally.',
-          'Preserve ALL numbers, ages, times, dates, and family names verbatim.',
-          'If the audio contains only silence or unintelligible background noise, return empty transcript and empty translatedText (never hallucinate speech).',
-          'Optionally provide 1-2 short, warm suggested family replies in Devanagari Hindi (hi-IN) when the audio was Hindi/CG, or in simple English (en-AU) when the audio was English.',
-          'Return ONLY valid JSON matching the requested schema.',
-        ].join('\n'),
-        responseMimeType: 'application/json',
-        responseJsonSchema: {
-          type: 'object',
-          properties: {
-            transcript: { type: 'string' },
-            translatedText: { type: 'string' },
-            detectedSourceLocale: {
-              type: 'string',
-              enum: ['en-AU', 'en-US', 'en-IN', 'en-GB', 'hi-IN'],
-            },
-            resolvedTargetLocale: {
-              type: 'string',
-              enum: ['en-AU', 'en-US', 'en-IN', 'en-GB', 'hi-IN'],
-            },
-            suggestedReplies: {
-              type: 'array',
-              items: { type: 'string' },
-            },
-            detectedVoiceGender: {
-              type: 'string',
-              enum: ['male', 'female', 'unknown'],
+          config: {
+            temperature: 0.2,
+            systemInstruction: [
+              'You are VBridge Family, a calm, warm spoken voice interpreter for an Australian granddaughter (en-AU) and her family in India speaking Hindi blended with Chhattisgarhi (hi-IN / CG).',
+              directionRule,
+              'Always use a warm, affectionate Family tone — respectful for grandparents and simple, loving for kids.',
+              'Understand casual Aussie phrasing/slang (mate, arvo, brekkie, heaps, no worries, kindy, footy, ta) AND Chhattisgarhi words/cadence (नोनी, दादी, मया, बने, सुग्घर, संगवारी, मोर, तोर, का हाल हे, खा लिस का, जोहार) naturally.',
+              'Preserve ALL numbers, ages, times, dates, and family names verbatim.',
+              'If the audio contains only silence or unintelligible background noise, return empty transcript and empty translatedText (never hallucinate speech).',
+              'Optionally provide 1-2 short, warm suggested family replies in Devanagari Hindi (hi-IN) when the audio was Hindi/CG, or in simple English (en-AU) when the audio was English.',
+              'Return ONLY valid JSON matching the requested schema.',
+            ].join('\n'),
+            responseMimeType: 'application/json',
+            responseJsonSchema: {
+              type: 'object',
+              properties: {
+                transcript: { type: 'string' },
+                translatedText: { type: 'string' },
+                detectedSourceLocale: {
+                  type: 'string',
+                  enum: ['en-AU', 'en-US', 'en-IN', 'en-GB', 'hi-IN'],
+                },
+                resolvedTargetLocale: {
+                  type: 'string',
+                  enum: ['en-AU', 'en-US', 'en-IN', 'en-GB', 'hi-IN'],
+                },
+                suggestedReplies: {
+                  type: 'array',
+                  items: { type: 'string' },
+                },
+                detectedVoiceGender: {
+                  type: 'string',
+                  enum: ['male', 'female', 'unknown'],
+                },
+              },
+              required: ['transcript', 'translatedText', 'detectedSourceLocale', 'resolvedTargetLocale'],
             },
           },
-          required: ['transcript', 'translatedText', 'detectedSourceLocale', 'resolvedTargetLocale'],
-        },
-      },
-    });
+        });
+        break;
+      } catch (err) {
+        lastErr = err;
+        const errStatus =
+          (err as { status?: number; statusCode?: number })?.status ??
+          (err as { status?: number; statusCode?: number })?.statusCode;
+        console.error(
+          `[translate-audio] model=${activeModel} failed status=${errStatus ?? 'unknown'} error=${err instanceof Error ? err.message : 'unknown'}`
+        );
+        if (errStatus === 404) continue;
+        throw err;
+      }
+    }
+
+    if (!response) {
+      throw lastErr ?? new Error('No Gemini model succeeded');
+    }
 
     const rawText = response.text?.trim() ?? '';
     const latencyMs = Math.max(1, Date.now() - started);
@@ -254,7 +276,9 @@ export default async function handler(
       return;
     }
 
-    res.status(status >= 400 && status < 600 ? status : 502).json({
+    const safeHttpStatus =
+      status === 404 ? 502 : status >= 400 && status < 600 ? status : 502;
+    res.status(safeHttpStatus).json({
       error: `Audio translation failed (HTTP ${status}). Please tap Retry.`,
       code: 'upstream_error',
       latencyMs,
