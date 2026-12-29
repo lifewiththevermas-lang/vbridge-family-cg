@@ -65,7 +65,6 @@ import { CustomDropdown, DropdownOption } from './components/CustomDropdown';
 import { FamilyBackdrop } from './components/FamilyBackdrop';
 import {
   DEFAULT_ROOM_SEATS,
-  LivingRoomMode,
   RoomSeat,
   RoomSeatId,
   inferSpeakerProfileFromIntro,
@@ -276,36 +275,24 @@ export function App(): React.ReactElement {
   const [appMode, setAppMode] = useState<AppMode>('face_to_face');
   const chatAudioInputRef = useRef<HTMLInputElement>(null);
 
-  // Living-Room Group Mode & Reusable Family Speaker Profiles
-  const [customSeatNames, setCustomSeatNames] = useState<Partial<Record<RoomSeatId, string>>>({});
+  // Optional Family Speaker Profiles (Non-blocking hints; unrecognized speakers default to "Guest")
   const [customRoomSpeakers, setCustomRoomSpeakers] = useState<RoomSeat[]>([]);
   const [activeRoomSeatId, setActiveRoomSeatId] = useState<RoomSeatId>('grandma');
-  const [roomTurns, setRoomTurns] = useState<TranscriptTurn[]>([]);
   // Strictly ephemeral, opt-in local voice hints (in-memory only — NEVER persisted across sessions)
   const [roomVoiceHintsEnabled, setRoomVoiceHintsEnabled] = useState<boolean>(false);
   const [roomVoiceHints, setRoomVoiceHints] = useState<Partial<Record<RoomSeatId, number>>>({});
-  // 1-Line Speech Capture for "+ Add speaker" (zero-enrollment, full MediaStreamTrack cleanup)
+  // 1-Line Speech Capture for "+ Add by voice" (zero-enrollment, full MediaStreamTrack cleanup)
   const [addingSpeakerStage, setAddingSpeakerStage] = useState<'idle' | 'listening' | 'processing'>(
     'idle'
   );
-  const [addSpeakerMicLevel, setAddSpeakerMicLevel] = useState(0);
   const [addSpeakerStatusMsg, setAddSpeakerStatusMsg] = useState<string | null>(null);
   const addSpeakerRecorderRef = useRef<LiveMicRecorder | null>(null);
   const [modeOverflowOpen, setModeOverflowOpen] = useState(false);
   const [settingsAddDraft, setSettingsAddDraft] = useState('');
 
   const roomSeats: RoomSeat[] = useMemo(
-    () => [
-      ...DEFAULT_ROOM_SEATS[uiLang].map((seat) => ({
-        ...seat,
-        name: customSeatNames[seat.id]?.trim() || seat.name,
-      })),
-      ...customRoomSpeakers.map((seat) => ({
-        ...seat,
-        name: customSeatNames[seat.id]?.trim() || seat.name,
-      })),
-    ],
-    [uiLang, customSeatNames, customRoomSpeakers]
+    () => [...DEFAULT_ROOM_SEATS[uiLang], ...customRoomSpeakers],
+    [uiLang, customRoomSpeakers]
   );
 
   // Phone Call Mode & WhatsApp Voice Note State
@@ -330,6 +317,8 @@ export function App(): React.ReactElement {
   const [liveMicLevel, setLiveMicLevel] = useState(0);
   const liveMicRecorderRef = useRef<LiveMicRecorder | null>(null);
   const liveAudioBackendAvailableRef = useRef(true);
+  const turnRequestSeqRef = useRef(0);
+  const finalizingAudioRef = useRef(false);
   const [activeSpeaker, setActiveSpeaker] = useState<SpeakerSide | null>(null);
   const [bufferSpeaker, setBufferSpeaker] = useState<SpeakerSide | null>(null);
   const [committedBuffer, setCommittedBuffer] = useState('');
@@ -609,6 +598,7 @@ export function App(): React.ReactElement {
       if (!cleaned) return;
 
       const cur = stateRef.current;
+      const reqSeq = ++turnRequestSeqRef.current;
       const chosenSpeaker = options.speakerOverride ?? cur.activeSpeaker;
       const autoDetect = options.autoDetect ?? chosenSpeaker === null;
 
@@ -645,21 +635,26 @@ export function App(): React.ReactElement {
             apiKey: cur.isMasterAdmin ? cur.settings.geminiApiKey : '',
             model: cur.settings.geminiModel,
             onPartialText:
-              cur.appMode === 'face_to_face' ? (partial) => setStreamingText(partial) : undefined,
+              cur.appMode === 'face_to_face'
+                ? (partial) => {
+                    if (reqSeq === turnRequestSeqRef.current) {
+                      setStreamingText(partial);
+                    }
+                  }
+                : undefined,
           }
         );
 
-        const activeRoomSeat = cur.roomSeats.find((s) => s.id === cur.activeRoomSeatId);
-        const derivedGenderPref: VoiceGenderPreference =
-          cur.appMode === 'living_room' && activeRoomSeat && activeRoomSeat.voiceGender !== 'auto'
-            ? activeRoomSeat.voiceGender
-            : cur.settings.voiceGenderPreference;
+        // Drop stale response if a newer turn has already started
+        if (reqSeq !== turnRequestSeqRef.current) {
+          return;
+        }
+
+        const derivedGenderPref: VoiceGenderPreference = cur.settings.voiceGenderPreference;
         const derivedTtsRate =
-          cur.appMode === 'living_room' && activeRoomSeat
-            ? activeRoomSeat.ttsRate
-            : result.resolvedTargetLocale === 'hi-IN' && Math.abs(cur.settings.ttsRate - 1.0) < 0.01
-              ? 0.92
-              : cur.settings.ttsRate;
+          result.resolvedTargetLocale === 'hi-IN' && Math.abs(cur.settings.ttsRate - 1.0) < 0.01
+            ? 0.92
+            : cur.settings.ttsRate;
 
         const spokenGenderInput = options.detectedVoiceGender ?? detectedGenderRef.current;
         const effectiveGender = resolveEffectiveGender(derivedGenderPref, spokenGenderInput);
@@ -668,6 +663,8 @@ export function App(): React.ReactElement {
           cur.settings.preferredVoices[result.resolvedTargetLocale],
           effectiveGender
         );
+
+        const defaultGuestLabel = uiLang === 'hi' ? 'मेहमान' : 'Guest';
 
         const turn: TranscriptTurn = {
           id: `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -687,8 +684,8 @@ export function App(): React.ReactElement {
           spokenVoiceGender: voiceSelection.matchedGender,
           spokenVoiceName: voiceSelection.voice?.name,
           spokenRate: derivedTtsRate,
-          groupSpeaker: cur.appMode === 'living_room' ? cur.activeRoomSeatId : undefined,
-          speakerLabel: cur.appMode === 'living_room' ? activeRoomSeat?.name : undefined,
+          groupSpeaker: cur.appMode === 'face_to_face' ? 'guest' : undefined,
+          speakerLabel: cur.appMode === 'face_to_face' ? defaultGuestLabel : undefined,
         };
 
         chunkerRef.current?.recordContextTurn({
@@ -732,8 +729,6 @@ export function App(): React.ReactElement {
             return [turn, ...prev].slice(0, 50);
           });
           setActiveOutputBySubMode((prev) => ({ ...prev, phone: turn }));
-        } else if (cur.appMode === 'living_room') {
-          setRoomTurns((prev) => [...prev, turn].slice(-60));
         } else {
           setActiveOutputBySubMode((prev) => ({ ...prev, chat: turn }));
         }
@@ -1002,7 +997,6 @@ export function App(): React.ReactElement {
     ttsService.stop();
     clearSpeechBuffer();
     setLiveMicLevel(0);
-    setAddSpeakerMicLevel(0);
     setAddingSpeakerStage('idle');
     setAddSpeakerStatusMsg(null);
     setStreamingText('');
@@ -1328,7 +1322,9 @@ export function App(): React.ReactElement {
     }
   ) => {
     const cur = stateRef.current;
+    const reqSeq = ++turnRequestSeqRef.current;
     setIsTranslating(true);
+    setStreamingText('');
     setPipelineStage('uploading');
     setStatus('translating');
     setNotice(null);
@@ -1346,45 +1342,52 @@ export function App(): React.ReactElement {
       });
       clearTimeout(stageTimer);
 
-      // Room-only decisive speaker assignment & optional ephemeral voice hint matching
-      let assignedRoomSeatId: RoomSeatId = cur.activeRoomSeatId;
-      const roomOverlap =
-        cur.appMode === 'living_room' && Boolean(params.roomCapture?.overlapDetected);
+      // Drop stale response if a newer turn has already started
+      if (reqSeq !== turnRequestSeqRef.current) {
+        return;
+      }
+
+      // Non-blocking preset voice hint lookup -> automatic "Guest" catch-all when unrecognized
+      const overlapDetected = Boolean(params.roomCapture?.overlapDetected);
+      let matchedSeat: RoomSeat | undefined;
 
       if (
-        cur.appMode === 'living_room' &&
-        !roomOverlap &&
+        !overlapDetected &&
         cur.roomVoiceHintsEnabled &&
         params.roomCapture?.medianCentroidHz != null
       ) {
         const hz = params.roomCapture.medianCentroidHz;
         const hintEntries = Object.entries(cur.roomVoiceHints) as Array<[RoomSeatId, number]>;
-        if (hintEntries.length >= 2) {
+        if (hintEntries.length >= 1) {
           const ranked = hintEntries
             .map(([id, refHz]) => ({ id, diff: Math.abs(refHz - hz) }))
             .sort((a, b) => a.diff - b.diff);
-          if (ranked[0].diff < 260 && ranked[1].diff - ranked[0].diff >= 120) {
-            assignedRoomSeatId = ranked[0].id;
+          const decisive =
+            ranked[0].diff < 240 && (ranked.length === 1 || ranked[1].diff - ranked[0].diff >= 110);
+          if (decisive) {
+            matchedSeat = cur.roomSeats.find((s) => s.id === ranked[0].id);
+            if (matchedSeat) {
+              const matchedId = matchedSeat.id;
+              setRoomVoiceHints((prev) => {
+                const existing = prev[matchedId];
+                const nextHz = existing ? Math.round(existing * 0.75 + hz * 0.25) : hz;
+                return { ...prev, [matchedId]: nextHz };
+              });
+            }
           }
         }
-        setRoomVoiceHints((prev) => {
-          const existing = prev[assignedRoomSeatId];
-          const nextHz = existing ? Math.round(existing * 0.7 + hz * 0.3) : hz;
-          return { ...prev, [assignedRoomSeatId]: nextHz };
-        });
       }
 
-      const activeRoomSeat = cur.roomSeats.find((s) => s.id === assignedRoomSeatId);
+      const defaultGuestLabel = uiLang === 'hi' ? 'मेहमान' : 'Guest';
       const derivedGenderPref: VoiceGenderPreference =
-        cur.appMode === 'living_room' && activeRoomSeat && activeRoomSeat.voiceGender !== 'auto'
-          ? activeRoomSeat.voiceGender
+        matchedSeat && matchedSeat.voiceGender !== 'auto'
+          ? matchedSeat.voiceGender
           : cur.settings.voiceGenderPreference;
-      const derivedTtsRate =
-        cur.appMode === 'living_room' && activeRoomSeat
-          ? activeRoomSeat.ttsRate
-          : data.resolvedTargetLocale === 'hi-IN' && Math.abs(cur.settings.ttsRate - 1.0) < 0.01
-            ? 0.92
-            : cur.settings.ttsRate;
+      const derivedTtsRate = matchedSeat
+        ? matchedSeat.ttsRate
+        : data.resolvedTargetLocale === 'hi-IN' && Math.abs(cur.settings.ttsRate - 1.0) < 0.01
+          ? 0.92
+          : cur.settings.ttsRate;
 
       const effectiveGender = resolveEffectiveGender(derivedGenderPref, data.detectedVoiceGender);
       const voiceSelection = ttsService.selectVoice(
@@ -1409,9 +1412,9 @@ export function App(): React.ReactElement {
         spokenVoiceGender: voiceSelection.matchedGender,
         spokenVoiceName: voiceSelection.voice?.name,
         spokenRate: derivedTtsRate,
-        groupSpeaker: cur.appMode === 'living_room' ? assignedRoomSeatId : undefined,
-        speakerLabel: cur.appMode === 'living_room' ? activeRoomSeat?.name : undefined,
-        overlap: roomOverlap || undefined,
+        groupSpeaker: matchedSeat?.id ?? 'guest',
+        speakerLabel: matchedSeat?.name ?? defaultGuestLabel,
+        overlap: overlapDetected || undefined,
       };
 
       chunkerRef.current?.recordContextTurn({
@@ -1429,11 +1432,7 @@ export function App(): React.ReactElement {
         persistHistory(next);
         return next;
       });
-      if (cur.appMode === 'living_room') {
-        setRoomTurns((prev) => [...prev, turn].slice(-60));
-      } else {
-        setActiveOutputBySubMode((prev) => ({ ...prev, chat: turn }));
-      }
+      setActiveOutputBySubMode((prev) => ({ ...prev, chat: turn }));
       if (cur.currentUser) {
         authService.recordTranslationActivity(cur.currentUser.id);
       }
@@ -1490,56 +1489,60 @@ export function App(): React.ReactElement {
   };
 
   const handleFinalizeOneToOneAudio = async () => {
+    if (finalizingAudioRef.current) return;
     const recorder = liveMicRecorderRef.current;
     if (!recorder || !recorder.isRunning()) return;
 
+    finalizingAudioRef.current = true;
+    liveMicRecorderRef.current = null;
     const cur = stateRef.current;
     const dir = oneToOneDirection;
 
-    const rec = await recorder.stop();
-    setLiveMicLevel(0);
-    setActiveSpeaker(null);
+    try {
+      const rec = await recorder.stop();
+      setLiveMicLevel(0);
+      setActiveSpeaker(null);
 
-    if (!rec || rec.blob.size < 350 || rec.durationMs < 250) {
-      setRetryAudioPayload(null);
-      setPipelineStage('ready');
-      setStatus('idle');
-      setNotice({
-        kind: 'api_error',
-        title: 'No speech detected',
-        message: 'Could not hear speech — tap Speak and talk clearly near the microphone.',
+      if (!rec || rec.blob.size < 350 || rec.durationMs < 250) {
+        setRetryAudioPayload(null);
+        setPipelineStage('ready');
+        setStatus('idle');
+        setNotice({
+          kind: 'api_error',
+          title: 'No speech detected',
+          message: 'Could not hear speech — tap Speak and talk clearly near the microphone.',
+        });
+        return;
+      }
+
+      // Decisive energy/onset gate: ignore faint background chatter without a clear speaker
+      if (!rec.hadVoice && !rec.dominantVoice) {
+        setRetryAudioPayload(null);
+        setPipelineStage('ready');
+        setStatus('idle');
+        setNotice({
+          kind: 'api_error',
+          title: 'Only background chatter heard',
+          message:
+            uiLang === 'hi'
+              ? 'सिर्फ़ हल्का शोर सुनाई दिया — कृपया थोड़ा स्पष्ट बोलें।'
+              : 'Only faint background chatter heard — please speak a bit closer to the phone.',
+        });
+        return;
+      }
+
+      await submitOneToOneAudioBlob(rec.blob, {
+        direction: dir,
+        englishLocale: cur.resolvedEnglishLocale,
+        roomCapture: {
+          overlapDetected: rec.overlapDetected,
+          dominantVoice: rec.dominantVoice,
+          medianCentroidHz: rec.medianCentroidHz,
+        },
       });
-      return;
+    } finally {
+      finalizingAudioRef.current = false;
     }
-
-    // Room-only decisive energy/onset gate: ignore faint background chatter without a dominant speaker
-    if (cur.appMode === 'living_room' && !rec.hadVoice && !rec.dominantVoice) {
-      setRetryAudioPayload(null);
-      setPipelineStage('ready');
-      setStatus('idle');
-      setNotice({
-        kind: 'api_error',
-        title: 'Only background chatter heard',
-        message:
-          uiLang === 'hi'
-            ? 'सिर्फ़ हल्का शोर सुनाई दिया — कृपया थोड़ा स्पष्ट बोलें।'
-            : 'Only faint background chatter heard — please speak a bit closer to the phone.',
-      });
-      return;
-    }
-
-    await submitOneToOneAudioBlob(rec.blob, {
-      direction: dir,
-      englishLocale: cur.resolvedEnglishLocale,
-      roomCapture:
-        cur.appMode === 'living_room'
-          ? {
-              overlapDetected: rec.overlapDetected,
-              dominantVoice: rec.dominantVoice,
-              medianCentroidHz: rec.medianCentroidHz,
-            }
-          : undefined,
-    });
   };
 
   const handleToggleOneToOneAutoMic = async () => {
@@ -1555,9 +1558,15 @@ export function App(): React.ReactElement {
       return;
     }
 
-    if (isTranslating) return;
+    if (isTranslating || finalizingAudioRef.current) return;
 
+    // Reset all transient turn buffers so the previous speaker's text can never leak into this turn
+    turnRequestSeqRef.current += 1;
     setNotice(null);
+    setStreamingText('');
+    setRetryPayload(null);
+    setRetryAudioPayload(null);
+    clearSpeechBuffer();
     if (!ttsService.isUnlocked()) {
       ttsService.unlockAudio(false);
     }
@@ -1631,7 +1640,6 @@ export function App(): React.ReactElement {
   const handleClearHistory = () => {
     setTurns([]);
     setPhoneTurns([]);
-    setRoomTurns([]);
     setActiveOutputBySubMode({ chat: null, phone: null });
     try {
       if (currentUser) {
@@ -1721,59 +1729,6 @@ export function App(): React.ReactElement {
     }
   };
 
-  const handleReassignRoomTurn = (turnId: string, seatId: RoomSeatId) => {
-    const targetSeat = roomSeats.find((s) => s.id === seatId);
-    const nextLabel = targetSeat?.name;
-    setRoomTurns((prev) =>
-      prev.map((turn) =>
-        turn.id === turnId
-          ? { ...turn, groupSpeaker: seatId, speakerLabel: nextLabel, overlap: false }
-          : turn
-      )
-    );
-    setTurns((prev) => {
-      const next = prev.map((turn) =>
-        turn.id === turnId
-          ? { ...turn, groupSpeaker: seatId, speakerLabel: nextLabel, overlap: false }
-          : turn
-      );
-      persistHistory(next);
-      return next;
-    });
-  };
-
-  const handleRestoreRoomTurnSpeaker = (
-    turnId: string,
-    snapshot: { groupSpeaker?: string; speakerLabel?: string; overlap?: boolean }
-  ) => {
-    setRoomTurns((prev) =>
-      prev.map((turn) =>
-        turn.id === turnId
-          ? {
-              ...turn,
-              groupSpeaker: snapshot.groupSpeaker,
-              speakerLabel: snapshot.speakerLabel,
-              overlap: snapshot.overlap,
-            }
-          : turn
-      )
-    );
-    setTurns((prev) => {
-      const next = prev.map((turn) =>
-        turn.id === turnId
-          ? {
-              ...turn,
-              groupSpeaker: snapshot.groupSpeaker,
-              speakerLabel: snapshot.speakerLabel,
-              overlap: snapshot.overlap,
-            }
-          : turn
-      );
-      persistHistory(next);
-      return next;
-    });
-  };
-
   const handleToggleRoomVoiceHints = () => {
     setRoomVoiceHintsEnabled((prev) => {
       if (prev) {
@@ -1834,7 +1789,6 @@ export function App(): React.ReactElement {
   const handleCancelAddSpeakerVoice = () => {
     addSpeakerRecorderRef.current?.cancel();
     addSpeakerRecorderRef.current = null;
-    setAddSpeakerMicLevel(0);
     setAddingSpeakerStage('idle');
     setAddSpeakerStatusMsg(null);
   };
@@ -1846,7 +1800,6 @@ export function App(): React.ReactElement {
     setAddSpeakerStatusMsg(null);
     const rec = await recorder.stop();
     addSpeakerRecorderRef.current = null;
-    setAddSpeakerMicLevel(0);
 
     if (!rec || rec.blob.size < 350 || rec.durationMs < 250) {
       setAddingSpeakerStage('idle');
@@ -1914,13 +1867,12 @@ export function App(): React.ReactElement {
     }
 
     const recorder = new LiveMicRecorder({
-      onLevel: (lvl) => setAddSpeakerMicLevel(lvl),
+      onLevel: () => {},
       onAutoSilence: () => {
         void finalizeAddSpeakerVoice();
       },
       onError: (msg) => {
         addSpeakerRecorderRef.current = null;
-        setAddSpeakerMicLevel(0);
         setAddingSpeakerStage('idle');
         setAddSpeakerStatusMsg(msg);
       },
@@ -1941,7 +1893,6 @@ export function App(): React.ReactElement {
     setTurns(loadUserHistory(nextUser));
     setActiveOutputBySubMode({ chat: null, phone: null });
     setPhoneTurns([]);
-    setRoomTurns([]);
     setCustomRoomSpeakers([]);
     setRoomVoiceHints({});
     setRoomVoiceHintsEnabled(false);
@@ -2191,65 +2142,46 @@ export function App(): React.ReactElement {
       </header>
 
       {/* =================================================================
-          ROW 2: CALM ZERO-FRICTION FAMILY MODE STRIP (h-8)
+          ROW 2: CALM SINGLE-STREAM FAMILY BAR (h-8 — Zero Tab/Seat Clutter)
          ================================================================= */}
       <div className="h-8 shrink-0 flex items-center justify-between gap-1.5 min-w-0 w-full max-w-full">
-        {/* Left: Calm 2-Way Primary Toggle (1:1 Chat | Room) + Secondary Overflow for Phone */}
-        <div className="flex items-center gap-1 shrink-0">
-          <div
-            role="tablist"
-            aria-label="Family mode"
-            className="inline-flex items-center p-0.5 rounded-lg vb-subtle shrink-0 h-8"
-          >
+        {/* Left: Calm Family Stream Label (or Back from Phone) + Secondary Overflow for Phone */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {appMode === 'phone_call' ? (
             <button
               type="button"
-              role="tab"
-              aria-selected={appMode === 'face_to_face'}
               onClick={() => {
                 setModeOverflowOpen(false);
                 handleSelectFamilyMode('face_to_face');
               }}
-              className={`h-7 px-2.5 sm:px-3 rounded-md text-[11px] sm:text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${
+              className={`h-8 px-2.5 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 text-[11px] sm:text-xs font-extrabold inline-flex items-center gap-1 shadow-sm cursor-pointer ${
                 uiLang === 'hi' ? 'font-devanagari leading-relaxed' : ''
-              } ${
-                appMode === 'face_to_face'
-                  ? 'bg-teal-500 text-slate-950 shadow-sm'
-                  : 'vb-text-secondary hover:text-teal-300'
               }`}
             >
-              <Mic className="w-3 h-3 shrink-0" />
-              <span>{t.tabs.oneToOne}</span>
+              <span>← {uiLang === 'hi' ? 'चैट पर वापस' : 'Back to Chat'}</span>
             </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={appMode === 'living_room'}
-              onClick={() => {
-                setModeOverflowOpen(false);
-                handleSelectFamilyMode('living_room');
-              }}
-              className={`h-7 px-2.5 sm:px-3 rounded-md text-[11px] sm:text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${
+          ) : (
+            <span
+              title="Automatic language & speaker detection (en-AU ↔ hi-IN / CG)"
+              className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-amber-500/12 border border-amber-400/30 text-amber-300 text-[11px] font-extrabold shrink-0 ${
                 uiLang === 'hi' ? 'font-devanagari leading-relaxed' : ''
-              } ${
-                appMode === 'living_room'
-                  ? 'bg-violet-500 text-white shadow-sm'
-                  : 'vb-text-secondary hover:text-violet-300'
               }`}
             >
-              <Users className="w-3 h-3 shrink-0" />
-              <span>{t.tabs.room}</span>
-            </button>
-          </div>
+              <Heart className="w-3 h-3 shrink-0 fill-amber-400/30" />
+              <span className="truncate">
+                {uiLang === 'hi' ? 'परिवार बातचीत • Auto' : 'Family Table • Auto'}
+              </span>
+            </span>
+          )}
 
-          {/* Compact Secondary Overflow for Phone Call Mode */}
+          {/* Compact Secondary Overflow (Phone Call Mode & Speaker Profiles) */}
           <div className="relative">
             <button
               type="button"
               aria-haspopup="menu"
               aria-expanded={modeOverflowOpen}
-              aria-label={uiLang === 'hi' ? 'अन्य मोड (फ़ोन कॉल)' : 'More modes (Phone Call)'}
-              title={uiLang === 'hi' ? 'फ़ोन कॉल मोड' : 'Phone Call Mode'}
+              aria-label={uiLang === 'hi' ? 'अन्य विकल्प (फ़ोन कॉल)' : 'More options (Phone Call)'}
+              title={uiLang === 'hi' ? 'अन्य विकल्प' : 'More options'}
               onClick={() => setModeOverflowOpen((o) => !o)}
               className={`h-8 px-2 rounded-lg text-[11px] font-bold border inline-flex items-center gap-1 cursor-pointer ${
                 uiLang === 'hi' ? 'font-devanagari leading-relaxed' : ''
@@ -2278,7 +2210,7 @@ export function App(): React.ReactElement {
                 />
                 <div
                   role="menu"
-                  className="absolute left-0 mt-1.5 z-40 w-48 rounded-xl vb-card p-1.5 shadow-xl border border-slate-600/60 space-y-1"
+                  className="absolute left-0 mt-1.5 z-40 w-52 rounded-xl vb-card p-1.5 shadow-xl border border-slate-600/60 space-y-1"
                 >
                   <button
                     type="button"
@@ -2311,9 +2243,9 @@ export function App(): React.ReactElement {
                       uiLang === 'hi' ? 'font-devanagari leading-relaxed' : ''
                     }`}
                   >
-                    <Settings className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+                    <Users className="w-3.5 h-3.5 text-teal-400 shrink-0" />
                     <span className="truncate">
-                      {uiLang === 'hi' ? 'वक्ता और आवाज़ सेटिंग्स' : 'Speakers & Voice Settings'}
+                      {uiLang === 'hi' ? 'वक्ता प्रोफ़ाइल और आवाज़' : 'Voice Profiles & Settings'}
                     </span>
                   </button>
                 </div>
@@ -2322,16 +2254,8 @@ export function App(): React.ReactElement {
           </div>
         </div>
 
-        {/* Right: Warm Family Tone Badge + Compact Accent Selector (defaults en-AU) */}
+        {/* Right: Compact Accent Selector (defaults en-AU) */}
         <div className="flex items-center gap-1 min-w-0 shrink">
-          <span
-            title="Warm, affectionate Family tone active (en-AU ↔ hi-IN / CG)"
-            className="hidden xs:inline-flex items-center gap-1 h-8 px-2 rounded-lg bg-amber-500/12 border border-amber-400/30 text-amber-300 text-[10.5px] font-bold shrink-0"
-          >
-            <Heart className="w-3 h-3 shrink-0 fill-amber-400/30" />
-            <span className="truncate">{uiLang === 'hi' ? 'परिवार' : 'Family'}</span>
-          </span>
-
           <CustomDropdown<EnglishAccent>
             value={settings.englishAccent}
             options={accentDropdownOptions}
@@ -2499,63 +2423,6 @@ export function App(): React.ReactElement {
               onOpenSettings={() => setSettingsOpen(true)}
             />
           </div>
-        ) : appMode === 'living_room' ? (
-          <LivingRoomMode
-            seats={roomSeats}
-            activeSeatId={activeRoomSeatId}
-            onSelectSeat={setActiveRoomSeatId}
-            onRenameSeat={(seatId, nextName) =>
-              setCustomSeatNames((prev) => ({ ...prev, [seatId]: nextName }))
-            }
-            turns={roomTurns}
-            direction={oneToOneDirection}
-            onChangeDirection={setOneToOneDirection}
-            status={status}
-            pipelineStage={pipelineStage}
-            isListeningAny={isListeningAny}
-            isTranslating={isTranslating}
-            liveMicLevel={liveMicLevel}
-            autoSpeak={settings.autoSpeak}
-            onToggleAutoSpeak={() => updateSettings({ autoSpeak: !settings.autoSpeak })}
-            onToggleMic={() => void handleToggleOneToOneAutoMic()}
-            onCancelMic={handleCancelBuffer}
-            onSubmitTyped={async (text) => {
-              ttsService.unlockAudio(false);
-              setAudioUnlocked(true);
-              await executeTranslation(text, {
-                speakerOverride:
-                  oneToOneDirection === 'en_to_hi'
-                    ? 'en'
-                    : oneToOneDirection === 'hi_to_en'
-                      ? 'local'
-                      : null,
-                autoDetect: oneToOneDirection === 'auto',
-              });
-            }}
-            onReplayTurn={(turn) =>
-              speakText(
-                turn.translatedText,
-                turn.targetLocale,
-                true,
-                turn.detectedVoiceGender,
-                settings.ttsRate
-              )
-            }
-            onStopAudio={handleStopAudio}
-            onClearRoom={() => setRoomTurns([])}
-            onReassignTurn={handleReassignRoomTurn}
-            onRestoreTurnSpeaker={handleRestoreRoomTurnSpeaker}
-            voiceHintsEnabled={roomVoiceHintsEnabled}
-            voiceHintCount={Object.keys(roomVoiceHints).length}
-            onToggleVoiceHints={handleToggleRoomVoiceHints}
-            onForgetVoiceData={handleForgetRoomVoiceData}
-            addingSpeakerStage={addingSpeakerStage}
-            addSpeakerMicLevel={addSpeakerMicLevel}
-            addSpeakerStatusMsg={addSpeakerStatusMsg}
-            onToggleAddSpeakerVoice={() => void handleToggleAddSpeakerVoice()}
-            onCancelAddSpeakerVoice={handleCancelAddSpeakerVoice}
-            onAddSpeakerTyped={(rawIntro) => handleAddSpeakerFromIntro(rawIntro)}
-          />
         ) : showBufferOverlay ? (
           /* 1:1 MODE — ACTIVE LISTEN-FIRST BUFFER STAGE */
           <section
@@ -2695,7 +2562,24 @@ export function App(): React.ReactElement {
                   </span>
                 </span>
 
-                {latestTurn && (
+                {latestTurn && pipelineStage === 'ready' && (
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-extrabold shrink-0 ${
+                      DEVANAGARI_RE.test(latestTurn.speakerLabel ?? '')
+                        ? 'font-devanagari leading-relaxed'
+                        : ''
+                    } ${
+                      latestTurn.overlap
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-400/50'
+                        : 'bg-violet-500/15 text-violet-200 border-violet-400/40'
+                    }`}
+                  >
+                    {latestTurn.speakerLabel || (uiLang === 'hi' ? 'मेहमान' : 'Guest')}
+                    {latestTurn.overlap ? ` • ${uiLang === 'hi' ? 'एक साथ' : 'Overlap'}` : ''}
+                  </span>
+                )}
+
+                {latestTurn && pipelineStage === 'ready' && (
                   <span
                     className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold min-w-0 truncate tabular-nums ${
                       latestTurn.adapter === 'gemini'
@@ -2764,6 +2648,38 @@ export function App(): React.ReactElement {
                     className="inline-block w-1.5 h-5 ml-1 bg-teal-400 animate-pulse align-middle rounded-sm"
                   />
                 </p>
+              ) : pipelineStage === 'listening' ? (
+                <div className="space-y-1.5">
+                  <p
+                    className={`text-xl sm:text-2xl font-bold leading-relaxed text-teal-300 ${
+                      uiLang === 'hi' ? 'font-devanagari' : ''
+                    }`}
+                  >
+                    {uiLang === 'hi' ? 'सुन रहे हैं... आराम से बोलें' : 'Listening... speak naturally'}
+                  </p>
+                  <p
+                    className={`text-xs vb-text-muted leading-relaxed ${
+                      uiLang === 'hi' ? 'font-devanagari' : ''
+                    }`}
+                  >
+                    {uiLang === 'hi'
+                      ? 'बोलना पूरा होने पर नीचे दबाएँ'
+                      : 'Tap Translate below when finished'}
+                  </p>
+                </div>
+              ) : pipelineStage === 'uploading' || pipelineStage === 'translating' ? (
+                <div className="space-y-1.5">
+                  <Loader2 className="w-6 h-6 text-indigo-400 animate-spin mx-auto" />
+                  <p
+                    className={`text-lg sm:text-xl font-bold leading-relaxed vb-text-secondary ${
+                      uiLang === 'hi' ? 'font-devanagari' : ''
+                    }`}
+                  >
+                    {pipelineStage === 'uploading'
+                      ? t.oneToOne.uploadingAudio
+                      : t.oneToOne.translatingDots}
+                  </p>
+                </div>
               ) : settings.autoTranslateOnPause && interimText ? (
                 <p
                   className={`text-xl font-bold leading-relaxed break-words opacity-90 ${
@@ -3525,31 +3441,43 @@ export function App(): React.ReactElement {
                   <Users className="w-3.5 h-3.5 text-violet-400" />
                   {uiLang === 'hi' ? 'परिवार के वक्ता' : 'Family Speaker Profiles'}
                 </span>
-                <button
-                  type="button"
-                  disabled={addingSpeakerStage === 'processing'}
-                  onClick={() => void handleToggleAddSpeakerVoice()}
-                  className={`h-7 px-2.5 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer ${
-                    addingSpeakerStage === 'listening'
-                      ? 'bg-rose-600 text-white'
-                      : 'bg-teal-500 hover:bg-teal-400 text-slate-950'
-                  }`}
-                >
-                  {addingSpeakerStage === 'processing' ? (
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                  ) : (
-                    <Mic className="w-3 h-3" />
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={addingSpeakerStage === 'processing'}
+                    onClick={() => void handleToggleAddSpeakerVoice()}
+                    className={`h-7 px-2.5 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer ${
+                      addingSpeakerStage === 'listening'
+                        ? 'bg-rose-600 text-white'
+                        : 'bg-teal-500 hover:bg-teal-400 text-slate-950'
+                    }`}
+                  >
+                    {addingSpeakerStage === 'processing' ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Mic className="w-3 h-3" />
+                    )}
+                    <span>
+                      {addingSpeakerStage === 'listening'
+                        ? uiLang === 'hi'
+                          ? 'रोकें और सहेजें'
+                          : 'Tap to save'
+                        : uiLang === 'hi'
+                          ? '+ बोलकर जोड़ें'
+                          : '+ Add by voice'}
+                    </span>
+                  </button>
+                  {addingSpeakerStage === 'listening' && (
+                    <button
+                      type="button"
+                      onClick={handleCancelAddSpeakerVoice}
+                      aria-label={t.oneToOne.cancel}
+                      className="h-7 w-7 rounded-lg vb-card hover:text-rose-300 inline-flex items-center justify-center cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
                   )}
-                  <span>
-                    {addingSpeakerStage === 'listening'
-                      ? uiLang === 'hi'
-                        ? 'रोकें और सहेजें'
-                        : 'Tap to save'
-                      : uiLang === 'hi'
-                        ? '+ बोलकर जोड़ें'
-                        : '+ Add by voice'}
-                  </span>
-                </button>
+                </div>
               </div>
 
               <div className="flex flex-wrap gap-1.5">
@@ -3618,6 +3546,41 @@ export function App(): React.ReactElement {
                   {addSpeakerStatusMsg}
                 </p>
               )}
+
+              <div className="pt-1.5 border-t border-slate-700/40 flex items-center justify-between gap-2 flex-wrap text-[10.5px]">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={roomVoiceHintsEnabled}
+                  onClick={handleToggleRoomVoiceHints}
+                  className={`h-6 px-2 rounded-md border font-bold inline-flex items-center gap-1 cursor-pointer ${
+                    roomVoiceHintsEnabled
+                      ? 'bg-indigo-500/20 text-indigo-300 border-indigo-400/45'
+                      : 'vb-card vb-text-muted border-transparent'
+                  }`}
+                >
+                  <ShieldCheck className="w-3 h-3 text-emerald-400" />
+                  <span>
+                    {roomVoiceHintsEnabled
+                      ? uiLang === 'hi'
+                        ? 'आवाज़ संकेत: चालू (सिर्फ़ अभी)'
+                        : 'Voice hints: On (this session)'
+                      : uiLang === 'hi'
+                        ? 'बिना वॉइस सेव • मेहमान डिफ़ॉल्ट'
+                        : 'Zero-enrollment • Guest default'}
+                  </span>
+                </button>
+                {(roomVoiceHintsEnabled || Object.keys(roomVoiceHints).length > 0) && (
+                  <button
+                    type="button"
+                    onClick={handleForgetRoomVoiceData}
+                    className="h-6 px-2 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-400/40 font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>{uiLang === 'hi' ? 'आवाज़ डेटा मिटाएँ' : 'Forget voice data'}</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Speech Voice Gender, Speed & Toggles (Auto by default, editable here) */}

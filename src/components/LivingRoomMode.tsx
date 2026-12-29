@@ -45,12 +45,12 @@ export const DEFAULT_ROOM_SEATS: Record<'en' | 'hi', RoomSeat[]> = {
   en: [
     { id: 'grandma', name: 'Grandma', accent: 'amber', voiceGender: 'female', ttsRate: 0.88, preferredLocale: 'hi-IN', isElder: true },
     { id: 'grandpa', name: 'Grandpa', accent: 'sky', voiceGender: 'male', ttsRate: 0.88, preferredLocale: 'hi-IN', isElder: true },
-    { id: 'family', name: 'Family', accent: 'teal', voiceGender: 'auto', ttsRate: 0.96, preferredLocale: 'en-AU', isElder: false },
+    { id: 'mom', name: 'Mom', accent: 'teal', voiceGender: 'female', ttsRate: 0.96, preferredLocale: 'en-AU', isElder: false },
   ],
   hi: [
     { id: 'grandma', name: 'दादी', accent: 'amber', voiceGender: 'female', ttsRate: 0.88, preferredLocale: 'hi-IN', isElder: true },
     { id: 'grandpa', name: 'दादा', accent: 'sky', voiceGender: 'male', ttsRate: 0.88, preferredLocale: 'hi-IN', isElder: true },
-    { id: 'family', name: 'परिवार', accent: 'teal', voiceGender: 'auto', ttsRate: 0.96, preferredLocale: 'en-AU', isElder: false },
+    { id: 'mom', name: 'मम्मी', accent: 'teal', voiceGender: 'female', ttsRate: 0.96, preferredLocale: 'en-AU', isElder: false },
   ],
 };
 
