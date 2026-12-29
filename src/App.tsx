@@ -14,8 +14,10 @@ import {
   Loader2,
   Mic,
   Moon,
+  MoreHorizontal,
   Paperclip,
   Phone,
+  Plus,
   QrCode,
   RotateCw,
   Send,
@@ -66,6 +68,7 @@ import {
   LivingRoomMode,
   RoomSeat,
   RoomSeatId,
+  inferSpeakerProfileFromIntro,
 } from './components/LivingRoomMode';
 import { PhoneCallView, PhoneDirection } from './components/PhoneCallView';
 import { AuthScreen } from './components/AuthScreen';
@@ -273,21 +276,36 @@ export function App(): React.ReactElement {
   const [appMode, setAppMode] = useState<AppMode>('face_to_face');
   const chatAudioInputRef = useRef<HTMLInputElement>(null);
 
-  // Living-Room Group Mode State (Quick Seat Tags + Inline Rename + Isolated Room Feed)
+  // Living-Room Group Mode & Reusable Family Speaker Profiles
   const [customSeatNames, setCustomSeatNames] = useState<Partial<Record<RoomSeatId, string>>>({});
+  const [customRoomSpeakers, setCustomRoomSpeakers] = useState<RoomSeat[]>([]);
   const [activeRoomSeatId, setActiveRoomSeatId] = useState<RoomSeatId>('grandma');
   const [roomTurns, setRoomTurns] = useState<TranscriptTurn[]>([]);
   // Strictly ephemeral, opt-in local voice hints (in-memory only — NEVER persisted across sessions)
   const [roomVoiceHintsEnabled, setRoomVoiceHintsEnabled] = useState<boolean>(false);
   const [roomVoiceHints, setRoomVoiceHints] = useState<Partial<Record<RoomSeatId, number>>>({});
+  // 1-Line Speech Capture for "+ Add speaker" (zero-enrollment, full MediaStreamTrack cleanup)
+  const [addingSpeakerStage, setAddingSpeakerStage] = useState<'idle' | 'listening' | 'processing'>(
+    'idle'
+  );
+  const [addSpeakerMicLevel, setAddSpeakerMicLevel] = useState(0);
+  const [addSpeakerStatusMsg, setAddSpeakerStatusMsg] = useState<string | null>(null);
+  const addSpeakerRecorderRef = useRef<LiveMicRecorder | null>(null);
+  const [modeOverflowOpen, setModeOverflowOpen] = useState(false);
+  const [settingsAddDraft, setSettingsAddDraft] = useState('');
 
   const roomSeats: RoomSeat[] = useMemo(
-    () =>
-      DEFAULT_ROOM_SEATS[uiLang].map((seat) => ({
+    () => [
+      ...DEFAULT_ROOM_SEATS[uiLang].map((seat) => ({
         ...seat,
         name: customSeatNames[seat.id]?.trim() || seat.name,
       })),
-    [uiLang, customSeatNames]
+      ...customRoomSpeakers.map((seat) => ({
+        ...seat,
+        name: customSeatNames[seat.id]?.trim() || seat.name,
+      })),
+    ],
+    [uiLang, customSeatNames, customRoomSpeakers]
   );
 
   // Phone Call Mode & WhatsApp Voice Note State
@@ -631,18 +649,25 @@ export function App(): React.ReactElement {
           }
         );
 
+        const activeRoomSeat = cur.roomSeats.find((s) => s.id === cur.activeRoomSeatId);
+        const derivedGenderPref: VoiceGenderPreference =
+          cur.appMode === 'living_room' && activeRoomSeat && activeRoomSeat.voiceGender !== 'auto'
+            ? activeRoomSeat.voiceGender
+            : cur.settings.voiceGenderPreference;
+        const derivedTtsRate =
+          cur.appMode === 'living_room' && activeRoomSeat
+            ? activeRoomSeat.ttsRate
+            : result.resolvedTargetLocale === 'hi-IN' && Math.abs(cur.settings.ttsRate - 1.0) < 0.01
+              ? 0.92
+              : cur.settings.ttsRate;
+
         const spokenGenderInput = options.detectedVoiceGender ?? detectedGenderRef.current;
-        const effectiveGender = resolveEffectiveGender(
-          cur.settings.voiceGenderPreference,
-          spokenGenderInput
-        );
+        const effectiveGender = resolveEffectiveGender(derivedGenderPref, spokenGenderInput);
         const voiceSelection = ttsService.selectVoice(
           result.resolvedTargetLocale,
           cur.settings.preferredVoices[result.resolvedTargetLocale],
           effectiveGender
         );
-
-        const activeRoomSeat = cur.roomSeats.find((s) => s.id === cur.activeRoomSeatId);
 
         const turn: TranscriptTurn = {
           id: `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -661,7 +686,7 @@ export function App(): React.ReactElement {
           detectedVoiceGender: spokenGenderInput,
           spokenVoiceGender: voiceSelection.matchedGender,
           spokenVoiceName: voiceSelection.voice?.name,
-          spokenRate: cur.settings.ttsRate,
+          spokenRate: derivedTtsRate,
           groupSpeaker: cur.appMode === 'living_room' ? cur.activeRoomSeatId : undefined,
           speakerLabel: cur.appMode === 'living_room' ? activeRoomSeat?.name : undefined,
         };
@@ -748,8 +773,8 @@ export function App(): React.ReactElement {
             result.translatedText,
             result.resolvedTargetLocale,
             false,
-            spokenGenderInput,
-            cur.settings.ttsRate
+            effectiveGender,
+            derivedTtsRate
           );
         } else {
           setStatus(audioPipelineRef.current?.isRunning() ? 'listening' : 'idle');
@@ -931,6 +956,7 @@ export function App(): React.ReactElement {
       unsubscribeTts();
       pipeline.destroy();
       liveMicRecorderRef.current?.cancel();
+      addSpeakerRecorderRef.current?.cancel();
       chunker.reset(true);
       ttsService.stop();
     };
@@ -972,9 +998,13 @@ export function App(): React.ReactElement {
     }
     audioPipelineRef.current?.stop();
     liveMicRecorderRef.current?.cancel();
+    addSpeakerRecorderRef.current?.cancel();
     ttsService.stop();
     clearSpeechBuffer();
     setLiveMicLevel(0);
+    setAddSpeakerMicLevel(0);
+    setAddingSpeakerStage('idle');
+    setAddSpeakerStatusMsg(null);
     setStreamingText('');
     setPipelineStage('ready');
     setActiveSpeaker(null);
@@ -1316,16 +1346,6 @@ export function App(): React.ReactElement {
       });
       clearTimeout(stageTimer);
 
-      const effectiveGender = resolveEffectiveGender(
-        cur.settings.voiceGenderPreference,
-        data.detectedVoiceGender
-      );
-      const voiceSelection = ttsService.selectVoice(
-        data.resolvedTargetLocale,
-        cur.settings.preferredVoices[data.resolvedTargetLocale],
-        effectiveGender
-      );
-
       // Room-only decisive speaker assignment & optional ephemeral voice hint matching
       let assignedRoomSeatId: RoomSeatId = cur.activeRoomSeatId;
       const roomOverlap =
@@ -1355,6 +1375,23 @@ export function App(): React.ReactElement {
       }
 
       const activeRoomSeat = cur.roomSeats.find((s) => s.id === assignedRoomSeatId);
+      const derivedGenderPref: VoiceGenderPreference =
+        cur.appMode === 'living_room' && activeRoomSeat && activeRoomSeat.voiceGender !== 'auto'
+          ? activeRoomSeat.voiceGender
+          : cur.settings.voiceGenderPreference;
+      const derivedTtsRate =
+        cur.appMode === 'living_room' && activeRoomSeat
+          ? activeRoomSeat.ttsRate
+          : data.resolvedTargetLocale === 'hi-IN' && Math.abs(cur.settings.ttsRate - 1.0) < 0.01
+            ? 0.92
+            : cur.settings.ttsRate;
+
+      const effectiveGender = resolveEffectiveGender(derivedGenderPref, data.detectedVoiceGender);
+      const voiceSelection = ttsService.selectVoice(
+        data.resolvedTargetLocale,
+        cur.settings.preferredVoices[data.resolvedTargetLocale],
+        effectiveGender
+      );
 
       const turn: TranscriptTurn = {
         id: `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1371,7 +1408,7 @@ export function App(): React.ReactElement {
         detectedVoiceGender: data.detectedVoiceGender,
         spokenVoiceGender: voiceSelection.matchedGender,
         spokenVoiceName: voiceSelection.voice?.name,
-        spokenRate: cur.settings.ttsRate,
+        spokenRate: derivedTtsRate,
         groupSpeaker: cur.appMode === 'living_room' ? assignedRoomSeatId : undefined,
         speakerLabel: cur.appMode === 'living_room' ? activeRoomSeat?.name : undefined,
         overlap: roomOverlap || undefined,
@@ -1412,8 +1449,8 @@ export function App(): React.ReactElement {
           turn.translatedText,
           turn.targetLocale,
           false,
-          data.detectedVoiceGender,
-          cur.settings.ttsRate
+          effectiveGender,
+          derivedTtsRate
         );
       } else {
         setStatus('idle');
@@ -1751,6 +1788,153 @@ export function App(): React.ReactElement {
     setRoomVoiceHintsEnabled(false);
   };
 
+  const handleAddSpeakerFromIntro = (
+    rawIntro: string,
+    opts?: {
+      detectedGender?: VoiceGender;
+      detectedLocale?: LocaleCode;
+      medianCentroidHz?: number | null;
+    }
+  ) => {
+    const profile = inferSpeakerProfileFromIntro(rawIntro, {
+      detectedGender: opts?.detectedGender,
+      detectedLocale: opts?.detectedLocale,
+      existingCount: stateRef.current.roomSeats.length,
+    });
+    const normalized = profile.name.toLowerCase();
+    const existing = stateRef.current.roomSeats.find((s) => s.name.toLowerCase() === normalized);
+    if (existing) {
+      setActiveRoomSeatId(existing.id);
+      if (stateRef.current.roomVoiceHintsEnabled && opts?.medianCentroidHz != null) {
+        setRoomVoiceHints((prev) => ({ ...prev, [existing.id]: opts.medianCentroidHz! }));
+      }
+      return;
+    }
+    const newId: RoomSeatId = `spk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    const nextSpeaker: RoomSeat = { id: newId, ...profile };
+    setCustomRoomSpeakers((prev) => [...prev, nextSpeaker]);
+    setActiveRoomSeatId(newId);
+    if (stateRef.current.roomVoiceHintsEnabled && opts?.medianCentroidHz != null) {
+      setRoomVoiceHints((prev) => ({ ...prev, [newId]: opts.medianCentroidHz! }));
+    }
+  };
+
+  const handleRemoveCustomSpeaker = (seatId: RoomSeatId) => {
+    setCustomRoomSpeakers((prev) => prev.filter((s) => s.id !== seatId));
+    setRoomVoiceHints((prev) => {
+      const copy = { ...prev };
+      delete copy[seatId];
+      return copy;
+    });
+    if (activeRoomSeatId === seatId) {
+      setActiveRoomSeatId('grandma');
+    }
+  };
+
+  const handleCancelAddSpeakerVoice = () => {
+    addSpeakerRecorderRef.current?.cancel();
+    addSpeakerRecorderRef.current = null;
+    setAddSpeakerMicLevel(0);
+    setAddingSpeakerStage('idle');
+    setAddSpeakerStatusMsg(null);
+  };
+
+  const finalizeAddSpeakerVoice = async () => {
+    const recorder = addSpeakerRecorderRef.current;
+    if (!recorder || !recorder.isRunning()) return;
+    setAddingSpeakerStage('processing');
+    setAddSpeakerStatusMsg(null);
+    const rec = await recorder.stop();
+    addSpeakerRecorderRef.current = null;
+    setAddSpeakerMicLevel(0);
+
+    if (!rec || rec.blob.size < 350 || rec.durationMs < 250) {
+      setAddingSpeakerStage('idle');
+      setAddSpeakerStatusMsg(
+        uiLang === 'hi'
+          ? 'आवाज़ साफ़ नहीं सुनाई दी — कृपया फिर बोलें या नाम लिखें।'
+          : 'Could not hear clearly — try again or type the name below.'
+      );
+      return;
+    }
+
+    try {
+      const data = await translationService.translateLiveAudioBlob(rec.blob, {
+        direction: 'auto',
+        englishLocale: stateRef.current.resolvedEnglishLocale,
+        tone: 'casual',
+        timeoutMs: 20_000,
+      });
+      const introText = (data.transcript || data.translatedText || '').trim();
+      if (!introText) {
+        setAddSpeakerStatusMsg(
+          uiLang === 'hi'
+            ? 'नाम समझ नहीं आया — कृपया फिर बोलें या लिखें।'
+            : 'Could not catch the name — try again or type it below.'
+        );
+      } else {
+        handleAddSpeakerFromIntro(introText, {
+          detectedGender: data.detectedVoiceGender,
+          detectedLocale: data.detectedSourceLocale,
+          medianCentroidHz: rec.medianCentroidHz,
+        });
+        setAddSpeakerStatusMsg(null);
+      }
+    } catch {
+      setAddSpeakerStatusMsg(
+        uiLang === 'hi'
+          ? 'वॉइस कैप्चर विफल रहा — आप नीचे नाम लिख सकते हैं।'
+          : 'Voice capture unavailable — you can type the name below.'
+      );
+    } finally {
+      setAddingSpeakerStage('idle');
+    }
+  };
+
+  const handleToggleAddSpeakerVoice = async () => {
+    if (addSpeakerRecorderRef.current?.isRunning()) {
+      await finalizeAddSpeakerVoice();
+      return;
+    }
+    if (addingSpeakerStage === 'processing') return;
+
+    // Ensure no competing mic tracks stay open
+    audioPipelineRef.current?.stop();
+    liveMicRecorderRef.current?.cancel();
+    ttsService.stop();
+    setAddSpeakerStatusMsg(null);
+
+    if (!online || !LiveMicRecorder.isSupported()) {
+      setAddSpeakerStatusMsg(
+        uiLang === 'hi'
+          ? 'ऑफ़लाइन हैं — कृपया नीचे नाम लिखें।'
+          : 'Offline — please type the speaker name below.'
+      );
+      return;
+    }
+
+    const recorder = new LiveMicRecorder({
+      onLevel: (lvl) => setAddSpeakerMicLevel(lvl),
+      onAutoSilence: () => {
+        void finalizeAddSpeakerVoice();
+      },
+      onError: (msg) => {
+        addSpeakerRecorderRef.current = null;
+        setAddSpeakerMicLevel(0);
+        setAddingSpeakerStage('idle');
+        setAddSpeakerStatusMsg(msg);
+      },
+    });
+    addSpeakerRecorderRef.current = recorder;
+    const started = await recorder.start({ autoSendOnSilenceMs: 1400 });
+    if (started) {
+      setAddingSpeakerStage('listening');
+    } else {
+      addSpeakerRecorderRef.current = null;
+      setAddingSpeakerStage('idle');
+    }
+  };
+
   const wipeSessionWorkspace = (nextUser: AuthUser | null) => {
     resetActiveCapture();
     chunkerRef.current?.reset(true);
@@ -1758,8 +1942,10 @@ export function App(): React.ReactElement {
     setActiveOutputBySubMode({ chat: null, phone: null });
     setPhoneTurns([]);
     setRoomTurns([]);
+    setCustomRoomSpeakers([]);
     setRoomVoiceHints({});
     setRoomVoiceHintsEnabled(false);
+    setModeOverflowOpen(false);
     setAudioResult(null);
     setAudioError(null);
     setTypedInput('');
@@ -2008,62 +2194,132 @@ export function App(): React.ReactElement {
           ROW 2: CALM ZERO-FRICTION FAMILY MODE STRIP (h-8)
          ================================================================= */}
       <div className="h-8 shrink-0 flex items-center justify-between gap-1.5 min-w-0 w-full max-w-full">
-        {/* Left: Calm 3-Way Mode Toggle (1:1 Chat | Room | Phone — defaults to 1:1 Chat) */}
-        <div
-          role="tablist"
-          aria-label="Family mode"
-          className="inline-flex items-center p-0.5 rounded-lg vb-subtle shrink-0 h-8"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={appMode === 'face_to_face'}
-            onClick={() => handleSelectFamilyMode('face_to_face')}
-            className={`h-7 px-2 sm:px-3 rounded-md text-[11px] sm:text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${
-              uiLang === 'hi' ? 'font-devanagari leading-relaxed' : ''
-            } ${
-              appMode === 'face_to_face'
-                ? 'bg-teal-500 text-slate-950 shadow-sm'
-                : 'vb-text-secondary hover:text-teal-300'
-            }`}
+        {/* Left: Calm 2-Way Primary Toggle (1:1 Chat | Room) + Secondary Overflow for Phone */}
+        <div className="flex items-center gap-1 shrink-0">
+          <div
+            role="tablist"
+            aria-label="Family mode"
+            className="inline-flex items-center p-0.5 rounded-lg vb-subtle shrink-0 h-8"
           >
-            <Mic className="w-3 h-3 shrink-0" />
-            <span>{t.tabs.oneToOne}</span>
-          </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={appMode === 'face_to_face'}
+              onClick={() => {
+                setModeOverflowOpen(false);
+                handleSelectFamilyMode('face_to_face');
+              }}
+              className={`h-7 px-2.5 sm:px-3 rounded-md text-[11px] sm:text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${
+                uiLang === 'hi' ? 'font-devanagari leading-relaxed' : ''
+              } ${
+                appMode === 'face_to_face'
+                  ? 'bg-teal-500 text-slate-950 shadow-sm'
+                  : 'vb-text-secondary hover:text-teal-300'
+              }`}
+            >
+              <Mic className="w-3 h-3 shrink-0" />
+              <span>{t.tabs.oneToOne}</span>
+            </button>
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={appMode === 'living_room'}
-            onClick={() => handleSelectFamilyMode('living_room')}
-            className={`h-7 px-2 sm:px-3 rounded-md text-[11px] sm:text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${
-              uiLang === 'hi' ? 'font-devanagari leading-relaxed' : ''
-            } ${
-              appMode === 'living_room'
-                ? 'bg-violet-500 text-white shadow-sm'
-                : 'vb-text-secondary hover:text-violet-300'
-            }`}
-          >
-            <Users className="w-3 h-3 shrink-0" />
-            <span>{t.tabs.room}</span>
-          </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={appMode === 'living_room'}
+              onClick={() => {
+                setModeOverflowOpen(false);
+                handleSelectFamilyMode('living_room');
+              }}
+              className={`h-7 px-2.5 sm:px-3 rounded-md text-[11px] sm:text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${
+                uiLang === 'hi' ? 'font-devanagari leading-relaxed' : ''
+              } ${
+                appMode === 'living_room'
+                  ? 'bg-violet-500 text-white shadow-sm'
+                  : 'vb-text-secondary hover:text-violet-300'
+              }`}
+            >
+              <Users className="w-3 h-3 shrink-0" />
+              <span>{t.tabs.room}</span>
+            </button>
+          </div>
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={appMode === 'phone_call'}
-            onClick={() => handleSelectFamilyMode('phone_call')}
-            className={`h-7 px-2 sm:px-3 rounded-md text-[11px] sm:text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${
-              uiLang === 'hi' ? 'font-devanagari leading-relaxed' : ''
-            } ${
-              appMode === 'phone_call'
-                ? 'bg-indigo-500 text-white shadow-sm'
-                : 'vb-text-secondary hover:text-indigo-300'
-            }`}
-          >
-            <Phone className="w-3 h-3 shrink-0" />
-            <span>{t.tabs.phone}</span>
-          </button>
+          {/* Compact Secondary Overflow for Phone Call Mode */}
+          <div className="relative">
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={modeOverflowOpen}
+              aria-label={uiLang === 'hi' ? 'अन्य मोड (फ़ोन कॉल)' : 'More modes (Phone Call)'}
+              title={uiLang === 'hi' ? 'फ़ोन कॉल मोड' : 'Phone Call Mode'}
+              onClick={() => setModeOverflowOpen((o) => !o)}
+              className={`h-8 px-2 rounded-lg text-[11px] font-bold border inline-flex items-center gap-1 cursor-pointer ${
+                uiLang === 'hi' ? 'font-devanagari leading-relaxed' : ''
+              } ${
+                appMode === 'phone_call'
+                  ? 'bg-indigo-500 text-white border-indigo-400 shadow-sm'
+                  : 'vb-subtle vb-text-secondary border-transparent hover:border-indigo-400/60 hover:text-indigo-300'
+              }`}
+            >
+              {appMode === 'phone_call' ? (
+                <>
+                  <Phone className="w-3 h-3 shrink-0" />
+                  <span>{t.tabs.phone}</span>
+                </>
+              ) : (
+                <MoreHorizontal className="w-3.5 h-3.5 shrink-0" />
+              )}
+            </button>
+
+            {modeOverflowOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-30"
+                  onClick={() => setModeOverflowOpen(false)}
+                  aria-hidden="true"
+                />
+                <div
+                  role="menu"
+                  className="absolute left-0 mt-1.5 z-40 w-48 rounded-xl vb-card p-1.5 shadow-xl border border-slate-600/60 space-y-1"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setModeOverflowOpen(false);
+                      handleSelectFamilyMode('phone_call');
+                    }}
+                    className={`w-full h-9 px-2.5 rounded-lg text-xs font-bold inline-flex items-center gap-2 cursor-pointer ${
+                      uiLang === 'hi' ? 'font-devanagari leading-relaxed' : ''
+                    } ${
+                      appMode === 'phone_call'
+                        ? 'bg-indigo-500/20 text-indigo-300'
+                        : 'hover:bg-slate-700/40 vb-text-secondary'
+                    }`}
+                  >
+                    <Phone className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                    <span className="truncate">
+                      {uiLang === 'hi' ? 'फ़ोन कॉल मोड (Echo Guard)' : 'Phone Call Mode'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setModeOverflowOpen(false);
+                      setSettingsOpen(true);
+                    }}
+                    className={`w-full h-9 px-2.5 rounded-lg text-xs font-bold inline-flex items-center gap-2 hover:bg-slate-700/40 vb-text-secondary cursor-pointer ${
+                      uiLang === 'hi' ? 'font-devanagari leading-relaxed' : ''
+                    }`}
+                  >
+                    <Settings className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+                    <span className="truncate">
+                      {uiLang === 'hi' ? 'वक्ता और आवाज़ सेटिंग्स' : 'Speakers & Voice Settings'}
+                    </span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
         </div>
 
         {/* Right: Warm Family Tone Badge + Compact Accent Selector (defaults en-AU) */}
@@ -2293,6 +2549,12 @@ export function App(): React.ReactElement {
             voiceHintCount={Object.keys(roomVoiceHints).length}
             onToggleVoiceHints={handleToggleRoomVoiceHints}
             onForgetVoiceData={handleForgetRoomVoiceData}
+            addingSpeakerStage={addingSpeakerStage}
+            addSpeakerMicLevel={addSpeakerMicLevel}
+            addSpeakerStatusMsg={addSpeakerStatusMsg}
+            onToggleAddSpeakerVoice={() => void handleToggleAddSpeakerVoice()}
+            onCancelAddSpeakerVoice={handleCancelAddSpeakerVoice}
+            onAddSpeakerTyped={(rawIntro) => handleAddSpeakerFromIntro(rawIntro)}
           />
         ) : showBufferOverlay ? (
           /* 1:1 MODE — ACTIVE LISTEN-FIRST BUFFER STAGE */
@@ -2608,76 +2870,8 @@ export function App(): React.ReactElement {
       </main>
 
       {/* =================================================================
-          ROW 4: SLIM VOICE & SPEED MICRO-ROW (1:1 Chat Mode)
-         ================================================================= */}
-      {appMode === 'face_to_face' && (
-        <div className="h-7 shrink-0 w-full max-w-full min-w-0 overflow-hidden flex items-center justify-between gap-1.5">
-          <div
-            className="inline-flex items-center gap-1 min-w-0 shrink"
-            role="group"
-            aria-label="Voice gender preference"
-          >
-            {(
-              [
-                { value: 'auto', label: t.oneToOne.voiceAuto },
-                { value: 'male', label: t.oneToOne.voiceMale },
-                { value: 'female', label: t.oneToOne.voiceFemale },
-              ] as Array<{ value: VoiceGenderPreference; label: string }>
-            ).map((opt) => {
-              const active = settings.voiceGenderPreference === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => updateSettings({ voiceGenderPreference: opt.value })}
-                  className={`h-7 px-2 sm:px-2.5 rounded-lg text-[11px] font-bold border cursor-pointer shrink-0 ${
-                    active
-                      ? 'bg-teal-500 text-slate-950 border-teal-400'
-                      : 'vb-card vb-text-secondary border-transparent hover:border-slate-500'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div
-            className="inline-flex items-center gap-1 tabular-nums min-w-0 shrink"
-            role="group"
-            aria-label="Playback speed"
-          >
-            {(
-              [
-                { rate: 0.85, label: '0.85×' },
-                { rate: 1.0, label: '1.0×' },
-                { rate: 1.15, label: '1.15×' },
-              ] as const
-            ).map((opt) => {
-              const active = Math.abs(settings.ttsRate - opt.rate) < 0.03;
-              return (
-                <button
-                  key={opt.rate}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => updateSettings({ ttsRate: opt.rate })}
-                  className={`h-7 px-2 rounded-lg text-[11px] font-bold border cursor-pointer shrink-0 ${
-                    active
-                      ? 'bg-amber-500 text-slate-950 border-amber-400'
-                      : 'vb-card vb-text-secondary border-transparent hover:border-slate-500'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* =================================================================
-          ROW 5: PRIMARY TAP-TO-TALK MIC CONTROL (1:1 Family Chat)
+          ROW 4: PRIMARY TAP-TO-TALK MIC CONTROL (1:1 Family Chat)
+          (Voice gender & speed are derived automatically per speaker and editable in Settings)
          ================================================================= */}
       {appMode === 'face_to_face' && (
         <div className="shrink-0 w-full max-w-full min-w-0 flex flex-col gap-1.5">
@@ -3324,12 +3518,172 @@ export function App(): React.ReactElement {
               </div>
             )}
 
-            {/* Speech Speed & Toggles */}
+            {/* Family Speaker Profiles (Reusable 1-Line Voice / Typed Setup — Zero-Enrollment) */}
+            <div className="vb-subtle rounded-xl p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold inline-flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 text-violet-400" />
+                  {uiLang === 'hi' ? 'परिवार के वक्ता' : 'Family Speaker Profiles'}
+                </span>
+                <button
+                  type="button"
+                  disabled={addingSpeakerStage === 'processing'}
+                  onClick={() => void handleToggleAddSpeakerVoice()}
+                  className={`h-7 px-2.5 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer ${
+                    addingSpeakerStage === 'listening'
+                      ? 'bg-rose-600 text-white'
+                      : 'bg-teal-500 hover:bg-teal-400 text-slate-950'
+                  }`}
+                >
+                  {addingSpeakerStage === 'processing' ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Mic className="w-3 h-3" />
+                  )}
+                  <span>
+                    {addingSpeakerStage === 'listening'
+                      ? uiLang === 'hi'
+                        ? 'रोकें और सहेजें'
+                        : 'Tap to save'
+                      : uiLang === 'hi'
+                        ? '+ बोलकर जोड़ें'
+                        : '+ Add by voice'}
+                  </span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {roomSeats.map((seat) => {
+                  const isCustom = seat.id.startsWith('spk-');
+                  return (
+                    <span
+                      key={seat.id}
+                      className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full vb-card text-[11px] font-bold tabular-nums"
+                    >
+                      <span className={DEVANAGARI_RE.test(seat.name) ? 'font-devanagari leading-relaxed' : ''}>
+                        {seat.name}
+                      </span>
+                      <span className="text-[10px] vb-text-muted">
+                        {seat.ttsRate.toFixed(2)}×{seat.isElder ? ' • elder' : ''}
+                      </span>
+                      {isCustom && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveCustomSpeaker(seat.id)}
+                          aria-label={`Remove ${seat.name}`}
+                          className="text-rose-400 hover:text-rose-300 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const cleaned = settingsAddDraft.trim();
+                  if (!cleaned) return;
+                  handleAddSpeakerFromIntro(cleaned);
+                  setSettingsAddDraft('');
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <input
+                  type="text"
+                  maxLength={28}
+                  value={settingsAddDraft}
+                  onChange={(e) => setSettingsAddDraft(e.target.value)}
+                  placeholder={
+                    uiLang === 'hi'
+                      ? 'या लिखें (जैसे ईशा की मम्मी, दादाजी, नानाजी)...'
+                      : 'Or type "I am Isha\'s Mummy", "Dadaji", "Nanaji"...'
+                  }
+                  className="flex-1 min-w-0 h-8 rounded-lg vb-card px-2.5 text-base sm:text-xs outline-none focus:border-teal-400"
+                />
+                <button
+                  type="submit"
+                  disabled={!settingsAddDraft.trim()}
+                  className="h-8 px-2.5 rounded-lg bg-violet-500 hover:bg-violet-400 disabled:opacity-40 text-white text-xs font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{uiLang === 'hi' ? 'जोड़ें' : 'Add'}</span>
+                </button>
+              </form>
+
+              {addSpeakerStatusMsg && (
+                <p className="text-[11px] font-semibold text-amber-300 leading-relaxed">
+                  {addSpeakerStatusMsg}
+                </p>
+              )}
+            </div>
+
+            {/* Speech Voice Gender, Speed & Toggles (Auto by default, editable here) */}
             <div className="space-y-3">
-              <div className="vb-subtle rounded-xl p-3 space-y-1.5">
-                <div className="flex justify-between text-xs font-bold tabular-nums">
+              <div className="vb-subtle rounded-xl p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs font-bold">
+                  <span>Voice Gender (Auto by default)</span>
+                  <div className="inline-flex items-center gap-1" role="group" aria-label="Voice gender preference">
+                    {(
+                      [
+                        { value: 'auto', label: t.oneToOne.voiceAuto },
+                        { value: 'male', label: t.oneToOne.voiceMale },
+                        { value: 'female', label: t.oneToOne.voiceFemale },
+                      ] as Array<{ value: VoiceGenderPreference; label: string }>
+                    ).map((opt) => {
+                      const active = settings.voiceGenderPreference === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => updateSettings({ voiceGenderPreference: opt.value })}
+                          className={`h-7 px-2.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                            active
+                              ? 'bg-teal-500 text-slate-950 border-teal-400'
+                              : 'vb-card vb-text-secondary border-transparent hover:border-slate-500'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              <div className="vb-subtle rounded-xl p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs font-bold tabular-nums">
                   <span>Voice Speed (TTS)</span>
-                  <span className="text-teal-400">{settings.ttsRate.toFixed(2)}x</span>
+                  <div className="inline-flex items-center gap-1" role="group" aria-label="Playback speed presets">
+                    {(
+                      [
+                        { rate: 0.85, label: '0.85×' },
+                        { rate: 1.0, label: '1.0×' },
+                        { rate: 1.15, label: '1.15×' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = Math.abs(settings.ttsRate - opt.rate) < 0.03;
+                      return (
+                        <button
+                          key={opt.rate}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => updateSettings({ ttsRate: opt.rate })}
+                          className={`h-6 px-2 rounded-md text-[10.5px] font-bold border cursor-pointer ${
+                            active
+                              ? 'bg-amber-500 text-slate-950 border-amber-400'
+                              : 'vb-card vb-text-secondary border-transparent hover:border-slate-500'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                    <span className="text-teal-400 ml-1">{settings.ttsRate.toFixed(2)}×</span>
+                  </div>
                 </div>
                 <input
                   type="range"

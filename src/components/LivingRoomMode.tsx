@@ -6,6 +6,7 @@ import {
   Loader2,
   Mic,
   Pencil,
+  Plus,
   RotateCw,
   Send,
   ShieldCheck,
@@ -17,33 +18,115 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { PipelineStatus, TranscriptTurn } from '../types';
+import {
+  LocaleCode,
+  PipelineStatus,
+  TranscriptTurn,
+  VoiceGender,
+  VoiceGenderPreference,
+} from '../types';
 import { useLanguage } from '../contexts/LanguageContext';
 
-export type RoomSeatId = 'grandma' | 'grandpa' | 'family' | 'guest';
+export type RoomSeatId = string;
 
 export interface RoomSeat {
   id: RoomSeatId;
   name: string;
   accent: 'amber' | 'sky' | 'teal' | 'violet';
+  voiceGender: VoiceGenderPreference;
+  ttsRate: number;
+  preferredLocale: 'en-AU' | 'hi-IN';
+  isElder?: boolean;
 }
+
+export const ROOM_ACCENT_CYCLE: Array<RoomSeat['accent']> = ['amber', 'sky', 'teal', 'violet'];
 
 export const DEFAULT_ROOM_SEATS: Record<'en' | 'hi', RoomSeat[]> = {
   en: [
-    { id: 'grandma', name: 'Grandma', accent: 'amber' },
-    { id: 'grandpa', name: 'Grandpa', accent: 'sky' },
-    { id: 'family', name: 'Family', accent: 'teal' },
-    { id: 'guest', name: 'Guest', accent: 'violet' },
+    { id: 'grandma', name: 'Grandma', accent: 'amber', voiceGender: 'female', ttsRate: 0.88, preferredLocale: 'hi-IN', isElder: true },
+    { id: 'grandpa', name: 'Grandpa', accent: 'sky', voiceGender: 'male', ttsRate: 0.88, preferredLocale: 'hi-IN', isElder: true },
+    { id: 'family', name: 'Family', accent: 'teal', voiceGender: 'auto', ttsRate: 0.96, preferredLocale: 'en-AU', isElder: false },
   ],
   hi: [
-    { id: 'grandma', name: 'दादी', accent: 'amber' },
-    { id: 'grandpa', name: 'दादा', accent: 'sky' },
-    { id: 'family', name: 'परिवार', accent: 'teal' },
-    { id: 'guest', name: 'मेहमान', accent: 'violet' },
+    { id: 'grandma', name: 'दादी', accent: 'amber', voiceGender: 'female', ttsRate: 0.88, preferredLocale: 'hi-IN', isElder: true },
+    { id: 'grandpa', name: 'दादा', accent: 'sky', voiceGender: 'male', ttsRate: 0.88, preferredLocale: 'hi-IN', isElder: true },
+    { id: 'family', name: 'परिवार', accent: 'teal', voiceGender: 'auto', ttsRate: 0.96, preferredLocale: 'en-AU', isElder: false },
   ],
 };
 
 const DEVANAGARI_RE = /[\u0900-\u097F]/;
+const ELDER_NAME_RE =
+  /\b(dadi|dadiji|dada|dadaji|nani|naniji|nana|nanaji|grandma|grandpa|granny|granddad|amma|ammi|babuji|mataji|pitaji|baba)\b|दादी|दादा|नानी|नाना|अम्मा|बाबूजी|माताजी|पिताजी/i;
+const FEMALE_KIN_RE =
+  /\b(mummy|mom|mama|mother|dadi|dadiji|nani|naniji|grandma|granny|aunt|aunty|bua|mausi|chachi|didi|sister|isha|beti)\b|मम्मी|माँ|दादी|नानी|बुआ|मौसी|चाची|दीदी/i;
+const MALE_KIN_RE =
+  /\b(papa|dad|father|dada|dadaji|nana|nanaji|grandpa|granddad|uncle|chacha|mama|bhaiya|brother|beta|baba)\b|पापा|दादा|नाना|चाचा|मामा|भैया|बाबा/i;
+
+/**
+ * Extracts a clean speaker label from a 1-line intro (e.g. "I am Isha's Mummy",
+ * "I'm Dadaji", "Nanaji", "मेरा नाम दादी है", "मैं पापा हूँ") and infers
+ * elder-friendly pacing, voice gender, and locale hint with zero enrollment.
+ */
+export function inferSpeakerProfileFromIntro(
+  rawText: string,
+  options?: {
+    detectedGender?: VoiceGender;
+    detectedLocale?: LocaleCode;
+    existingCount?: number;
+  }
+): Omit<RoomSeat, 'id'> {
+  let cleaned = rawText
+    .replace(/[.!?।,]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Strip common English intro wrappers
+  cleaned = cleaned
+    .replace(/^(hi|hello|hey|namaste|नमस्ते)[,!\s]+/i, '')
+    .replace(/^(my name is|i am|i'm|im|this is|call me|it's|its)\s+/i, '')
+    .replace(/^(मेरा नाम|मैं|मेरा)\s+/u, '')
+    .replace(/\s+(हूँ|हूं|है|बोल रही हूँ|बोल रहा हूँ|बोल रही हूं|बोल रहा हूं)$/u, '')
+    .trim();
+
+  // Keep concise (max 24 chars) and capitalize English words nicely
+  if (!cleaned) {
+    cleaned = 'Family Guest';
+  } else if (!DEVANAGARI_RE.test(cleaned)) {
+    cleaned = cleaned
+      .split(' ')
+      .filter(Boolean)
+      .slice(0, 3)
+      .map((w) => (w.length > 0 ? w[0].toUpperCase() + w.slice(1) : w))
+      .join(' ');
+  }
+  cleaned = cleaned.slice(0, 24).trim();
+
+  const isElder = ELDER_NAME_RE.test(cleaned) || ELDER_NAME_RE.test(rawText);
+  let voiceGender: VoiceGenderPreference = 'auto';
+  if (FEMALE_KIN_RE.test(cleaned) || FEMALE_KIN_RE.test(rawText)) {
+    voiceGender = 'female';
+  } else if (MALE_KIN_RE.test(cleaned) || MALE_KIN_RE.test(rawText)) {
+    voiceGender = 'male';
+  } else if (options?.detectedGender === 'female' || options?.detectedGender === 'male') {
+    voiceGender = options.detectedGender;
+  }
+
+  const preferredLocale: 'en-AU' | 'hi-IN' =
+    DEVANAGARI_RE.test(rawText) || options?.detectedLocale === 'hi-IN' || isElder
+      ? 'hi-IN'
+      : 'en-AU';
+
+  const accent = ROOM_ACCENT_CYCLE[(options?.existingCount ?? 0) % ROOM_ACCENT_CYCLE.length];
+
+  return {
+    name: cleaned,
+    accent,
+    voiceGender,
+    ttsRate: isElder ? 0.88 : 0.96,
+    preferredLocale,
+    isElder,
+  };
+}
 
 function seatPillClasses(accent: RoomSeat['accent'], active: boolean): string {
   if (!active) {
@@ -117,6 +200,12 @@ interface LivingRoomModeProps {
   voiceHintCount: number;
   onToggleVoiceHints: () => void;
   onForgetVoiceData: () => void;
+  addingSpeakerStage: 'idle' | 'listening' | 'processing';
+  addSpeakerMicLevel: number;
+  addSpeakerStatusMsg: string | null;
+  onToggleAddSpeakerVoice: () => void;
+  onCancelAddSpeakerVoice: () => void;
+  onAddSpeakerTyped: (rawIntro: string) => void;
 }
 
 export const LivingRoomMode: React.FC<LivingRoomModeProps> = ({
@@ -146,6 +235,12 @@ export const LivingRoomMode: React.FC<LivingRoomModeProps> = ({
   voiceHintCount,
   onToggleVoiceHints,
   onForgetVoiceData,
+  addingSpeakerStage,
+  addSpeakerMicLevel,
+  addSpeakerStatusMsg,
+  onToggleAddSpeakerVoice,
+  onCancelAddSpeakerVoice,
+  onAddSpeakerTyped,
 }) => {
   const { lang: uiLang, t } = useLanguage();
   const isHi = uiLang === 'hi';
@@ -153,6 +248,8 @@ export const LivingRoomMode: React.FC<LivingRoomModeProps> = ({
 
   const [editingSeatId, setEditingSeatId] = useState<RoomSeatId | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const [addPanelOpen, setAddPanelOpen] = useState(false);
+  const [addTypedDraft, setAddTypedDraft] = useState('');
   const [flippedTurnIds, setFlippedTurnIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [roomInput, setRoomInput] = useState('');
@@ -170,6 +267,15 @@ export const LivingRoomMode: React.FC<LivingRoomModeProps> = ({
   const activeSeat = seats.find((s) => s.id === activeSeatId) ?? seats[0];
   const isListening = pipelineStage === 'listening' || isListeningAny;
   const isBusy = pipelineStage === 'uploading' || pipelineStage === 'translating';
+
+  const prevSeatsLenRef = useRef(seats.length);
+  useEffect(() => {
+    if (seats.length > prevSeatsLenRef.current) {
+      setAddPanelOpen(false);
+      setAddTypedDraft('');
+    }
+    prevSeatsLenRef.current = seats.length;
+  }, [seats.length]);
 
   useEffect(() => {
     feedEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -319,7 +425,7 @@ export const LivingRoomMode: React.FC<LivingRoomModeProps> = ({
           </div>
         </div>
 
-        {/* 4 Quick Seat Pills + Inline Rename Button */}
+        {/* Dynamic Family Speaker Chips + "+ Add speaker" (1-line speech capture) */}
         {editingSeatId ? (
           <form
             onSubmit={(e) => {
@@ -345,7 +451,7 @@ export const LivingRoomMode: React.FC<LivingRoomModeProps> = ({
                   ? 'नाम लिखें (जैसे ईशा की मम्मी, दादाजी, नानाजी, पापा)...'
                   : "Name (e.g. Isha's Mummy, Dadaji, Nanaji, Papa)..."
               }
-              aria-label={isHi ? 'वक्ता का नाम बदलें' : 'Rename speaker seat'}
+              aria-label={isHi ? 'वक्ता का नाम बदलें' : 'Rename speaker'}
               className="flex-1 min-w-0 h-8 rounded-lg vb-subtle px-2.5 text-base sm:text-xs font-semibold outline-none focus:border-teal-400"
             />
             <button
@@ -367,12 +473,123 @@ export const LivingRoomMode: React.FC<LivingRoomModeProps> = ({
               <X className="w-3.5 h-3.5" />
             </button>
           </form>
+        ) : addPanelOpen || addingSpeakerStage !== 'idle' ? (
+          <div className="space-y-1.5 w-full min-w-0">
+            <div className="flex items-center gap-1.5 w-full min-w-0">
+              <button
+                type="button"
+                disabled={addingSpeakerStage === 'processing'}
+                onClick={onToggleAddSpeakerVoice}
+                className={`flex-1 min-w-0 h-9 px-2.5 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-70 ${
+                  isHi ? 'font-devanagari leading-relaxed' : ''
+                } ${
+                  addingSpeakerStage === 'listening'
+                    ? 'bg-rose-600 hover:bg-rose-500 text-white shadow-sm'
+                    : 'bg-teal-500 hover:bg-teal-400 text-slate-950 shadow-sm'
+                }`}
+              >
+                {addingSpeakerStage === 'processing' ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    <span className="truncate">
+                      {isHi ? 'वक्ता पहचाना जा रहा है...' : 'Saving speaker...'}
+                    </span>
+                  </>
+                ) : addingSpeakerStage === 'listening' ? (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="w-2 h-2 rounded-full bg-white animate-pulse shrink-0"
+                    />
+                    <span className="truncate">
+                      {isHi ? 'बोलें... फिर रोकने को दबाएँ' : 'Listening... tap to save'}
+                    </span>
+                    <span className="inline-flex items-end gap-0.5 h-3 shrink-0" aria-hidden="true">
+                      {[0.5, 1, 0.7].map((w, idx) => (
+                        <span
+                          key={idx}
+                          style={{
+                            height: `${Math.max(25, Math.min(100, Math.round(addSpeakerMicLevel * w * 100 + 20)))}%`,
+                          }}
+                          className="w-0.5 rounded-full bg-white/95"
+                        />
+                      ))}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Mic className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      {isHi
+                        ? '1 लाइन बोलें: "मैं दादाजी हूँ"'
+                        : 'Say 1 line: "I\'m Dadaji" / "I am Isha\'s Mummy"'}
+                    </span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onCancelAddSpeakerVoice();
+                  setAddPanelOpen(false);
+                  setAddTypedDraft('');
+                }}
+                aria-label={t.oneToOne.cancel}
+                className="h-9 w-9 rounded-xl vb-subtle hover:text-rose-300 inline-flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const cleaned = addTypedDraft.trim();
+                if (!cleaned) return;
+                onAddSpeakerTyped(cleaned);
+                setAddTypedDraft('');
+                setAddPanelOpen(false);
+              }}
+              className="flex items-center gap-1.5 w-full min-w-0"
+            >
+              <input
+                type="text"
+                maxLength={28}
+                value={addTypedDraft}
+                onChange={(e) => setAddTypedDraft(e.target.value)}
+                placeholder={
+                  isHi
+                    ? 'या लिखें (जैसे ईशा की मम्मी, नानाजी)...'
+                    : "Or type name (e.g. Isha's Mummy, Nanaji)..."
+                }
+                aria-label={isHi ? 'नया वक्ता लिखें' : 'Type new speaker name'}
+                className="flex-1 min-w-0 h-8 rounded-lg vb-subtle px-2.5 text-base sm:text-xs font-semibold outline-none focus:border-teal-400"
+              />
+              <button
+                type="submit"
+                disabled={!addTypedDraft.trim()}
+                className="h-8 px-2.5 rounded-lg vb-card hover:border-teal-400 disabled:opacity-40 text-xs font-bold shrink-0 cursor-pointer"
+              >
+                {isHi ? 'जोड़ें' : 'Add'}
+              </button>
+            </form>
+
+            {addSpeakerStatusMsg && (
+              <p
+                className={`text-[10.5px] font-semibold text-amber-300 leading-relaxed ${
+                  isHi ? 'font-devanagari' : ''
+                }`}
+              >
+                {addSpeakerStatusMsg}
+              </p>
+            )}
+          </div>
         ) : (
           <div className="flex items-center gap-1 w-full min-w-0">
             <div
               role="group"
-              aria-label={isHi ? 'वक्ता चुनें' : 'Select speaker seat'}
-              className="flex-1 min-w-0 grid grid-cols-4 gap-1"
+              aria-label={isHi ? 'वक्ता चुनें' : 'Select speaker'}
+              className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto pb-0.5"
             >
               {seats.map((seat) => {
                 const active = seat.id === activeSeatId;
@@ -382,7 +599,7 @@ export const LivingRoomMode: React.FC<LivingRoomModeProps> = ({
                     type="button"
                     aria-pressed={active}
                     onClick={() => onSelectSeat(seat.id)}
-                    className={`h-8 px-1.5 rounded-lg text-[11px] font-extrabold border truncate leading-relaxed cursor-pointer ${
+                    className={`h-8 px-2.5 rounded-lg text-[11px] font-extrabold border shrink-0 max-w-[132px] truncate leading-relaxed cursor-pointer ${
                       DEVANAGARI_RE.test(seat.name) ? 'font-devanagari' : ''
                     } ${seatPillClasses(seat.accent, active)}`}
                   >
@@ -390,6 +607,16 @@ export const LivingRoomMode: React.FC<LivingRoomModeProps> = ({
                   </button>
                 );
               })}
+              <button
+                type="button"
+                onClick={() => setAddPanelOpen(true)}
+                className={`h-8 px-2.5 rounded-lg text-[11px] font-extrabold border border-dashed border-teal-400/55 bg-teal-500/10 hover:bg-teal-500/20 text-teal-300 inline-flex items-center gap-1 shrink-0 cursor-pointer ${
+                  isHi ? 'font-devanagari leading-relaxed' : ''
+                }`}
+              >
+                <Plus className="w-3 h-3 shrink-0" />
+                <span>{isHi ? 'वक्ता जोड़ें' : 'Add speaker'}</span>
+              </button>
             </div>
             <button
               type="button"
