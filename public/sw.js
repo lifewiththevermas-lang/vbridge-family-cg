@@ -1,9 +1,10 @@
-const CACHE_NAME = 'vbridge-family-v38';
+const CACHE_NAME = 'vbridge-family-v39';
 const APP_SHELL = [
   '/',
   '/index.html',
   '/manifest.webmanifest?v=38',
   '/icon.svg',
+  '/family-elders-watermark.svg',
   '/favicon.png?v=38',
   '/apple-touch-icon.png?v=38',
   '/icon-192.png?v=38',

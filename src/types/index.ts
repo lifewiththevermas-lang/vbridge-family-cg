@@ -1,6 +1,6 @@
 export type CorridorId = 'mexico' | 'family';
 
-export type AppMode = 'face_to_face' | 'phone_call';
+export type AppMode = 'face_to_face' | 'living_room' | 'phone_call';
 
 export type ScenarioMode = 'one_to_one' | 'group' | 'market' | 'party';
 

@@ -22,6 +22,7 @@ export const hi: Translations = {
   },
   tabs: {
     oneToOne: '1:1 बातचीत',
+    room: 'कमरा',
     phone: 'फ़ोन कॉल',
     group: 'ग्रुप',
     party: 'पार्टी',

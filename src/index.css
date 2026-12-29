@@ -7,40 +7,55 @@
 
 :root {
   color-scheme: dark;
-  --bg-canvas: #0b1120;
-  --bg-card: #111827;
-  --bg-card-elevated: #1e293b;
+  /* Dark slate IDE-inspired surface & accent tokens */
+  --bg-canvas: #090e1a;
+  --bg-card: rgba(15, 23, 42, 0.88);
+  --bg-card-elevated: rgba(30, 41, 59, 0.92);
   --bg-card-hover: #1e293b;
-  --bg-subtle: #162033;
-  --border-color: rgba(255, 255, 255, 0.1);
+  --bg-subtle: rgba(20, 30, 49, 0.86);
+  --border-color: rgba(148, 163, 184, 0.16);
+  --border-strong: rgba(148, 163, 184, 0.28);
   --text-primary: #f8fafc;
   --text-secondary: #cbd5e1;
   --text-muted: #94a3b8;
+  --accent-primary: #14b8a6;
+  --accent-warm: #f59e0b;
+  --accent-room: #818cf8;
   --speaker-en: #14b8a6;
   --speaker-en-soft: rgba(20, 184, 166, 0.14);
   --speaker-en-border: rgba(20, 184, 166, 0.45);
   --speaker-local: #f59e0b;
   --speaker-local-soft: rgba(245, 158, 11, 0.14);
   --speaker-local-border: rgba(245, 158, 11, 0.45);
+  --watermark-opacity: 0.11;
+  --vignette-center: rgba(9, 14, 26, 0.56);
+  --vignette-edge: rgba(9, 14, 26, 0.82);
 }
 
 html.light {
   color-scheme: light;
-  --bg-canvas: #f8fafc;
-  --bg-card: #ffffff;
-  --bg-card-elevated: #ffffff;
-  --bg-card-hover: #f1f5f9;
-  --bg-subtle: #f1f5f9;
-  --border-color: rgba(203, 213, 225, 0.85);
+  --bg-canvas: #f5f7fb;
+  --bg-card: rgba(255, 255, 255, 0.92);
+  --bg-card-elevated: rgba(255, 255, 255, 0.96);
+  --bg-card-hover: #eef2f7;
+  --bg-subtle: rgba(241, 245, 249, 0.9);
+  --border-color: rgba(148, 163, 184, 0.42);
+  --border-strong: rgba(100, 116, 139, 0.5);
   --text-primary: #0f172a;
   --text-secondary: #334155;
   --text-muted: #475569;
+  --accent-primary: #0d9488;
+  --accent-warm: #b45309;
+  --accent-room: #4f46e5;
   --speaker-en: #0d9488;
   --speaker-en-soft: rgba(13, 148, 136, 0.08);
   --speaker-en-border: rgba(13, 148, 136, 0.45);
   --speaker-local: #b45309;
   --speaker-local-soft: rgba(217, 119, 6, 0.09);
   --speaker-local-border: rgba(217, 119, 6, 0.45);
+  --watermark-opacity: 0.09;
+  --vignette-center: rgba(245, 247, 251, 0.62);
+  --vignette-edge: rgba(245, 247, 251, 0.86);
 }
 
 html,
@@ -91,6 +106,20 @@ body {
 
 .vb-text-muted {
   color: var(--text-muted);
+}
+
+/* Watermarked granny & grandfather painting backdrop with radial contrast vignette */
+.vb-elders-art {
+  opacity: var(--watermark-opacity);
+  filter: saturate(0.85);
+}
+
+.vb-elders-vignette {
+  background: radial-gradient(
+    ellipse at 50% 45%,
+    var(--vignette-center) 0%,
+    var(--vignette-edge) 100%
+  );
 }
 
 /* Safe-area helpers for iPhone notch / Dynamic Island / home indicator */

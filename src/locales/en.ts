@@ -20,6 +20,7 @@ export const en = {
   },
   tabs: {
     oneToOne: '1:1 Chat',
+    room: 'Room',
     phone: 'Phone',
     group: 'Group',
     party: 'Party',

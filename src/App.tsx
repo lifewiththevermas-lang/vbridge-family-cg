@@ -24,6 +24,7 @@ import {
   Square,
   Sun,
   Trash2,
+  Users,
   Volume2,
   X,
 } from 'lucide-react';
@@ -59,6 +60,13 @@ import {
 } from './services/translationService';
 import { resolveEffectiveGender, ttsService } from './services/ttsService';
 import { CustomDropdown, DropdownOption } from './components/CustomDropdown';
+import { FamilyBackdrop } from './components/FamilyBackdrop';
+import {
+  DEFAULT_ROOM_SEATS,
+  LivingRoomMode,
+  RoomSeat,
+  RoomSeatId,
+} from './components/LivingRoomMode';
 import { PhoneCallView, PhoneDirection } from './components/PhoneCallView';
 import { AuthScreen } from './components/AuthScreen';
 import { ADMIN_DEVICE_FLAG_KEY, AdminConsole } from './components/AdminConsole';
@@ -261,9 +269,23 @@ export function App(): React.ReactElement {
   const [phoneTurns, setPhoneTurns] = useState<TranscriptTurn[]>([]);
   const [glossary] = useState(() => storageService.getGlossary());
 
-  // Mode State (Calm 2-mode Family shell: 1:1 Chat | Phone)
+  // Mode State (Calm 3-mode Family shell: 1:1 Chat | Room | Phone — defaults to 1:1 Chat)
   const [appMode, setAppMode] = useState<AppMode>('face_to_face');
   const chatAudioInputRef = useRef<HTMLInputElement>(null);
+
+  // Living-Room Group Mode State (Quick Seat Tags + Inline Rename + Isolated Room Feed)
+  const [customSeatNames, setCustomSeatNames] = useState<Partial<Record<RoomSeatId, string>>>({});
+  const [activeRoomSeatId, setActiveRoomSeatId] = useState<RoomSeatId>('grandma');
+  const [roomTurns, setRoomTurns] = useState<TranscriptTurn[]>([]);
+
+  const roomSeats: RoomSeat[] = useMemo(
+    () =>
+      DEFAULT_ROOM_SEATS[uiLang].map((seat) => ({
+        ...seat,
+        name: customSeatNames[seat.id]?.trim() || seat.name,
+      })),
+    [uiLang, customSeatNames]
+  );
 
   // Phone Call Mode & WhatsApp Voice Note State
   const [phoneDirection, setPhoneDirection] = useState<PhoneDirection>('auto');
@@ -356,6 +378,8 @@ export function App(): React.ReactElement {
     glossary,
     resolvedEnglishLocale,
     appMode,
+    activeRoomSeatId,
+    roomSeats,
     autoTranslateCaller,
     phoneDirection,
     currentUser,
@@ -367,6 +391,8 @@ export function App(): React.ReactElement {
     glossary,
     resolvedEnglishLocale,
     appMode,
+    activeRoomSeatId,
+    roomSeats,
     autoTranslateCaller,
     phoneDirection,
     currentUser,
@@ -604,6 +630,8 @@ export function App(): React.ReactElement {
           effectiveGender
         );
 
+        const activeRoomSeat = cur.roomSeats.find((s) => s.id === cur.activeRoomSeatId);
+
         const turn: TranscriptTurn = {
           id: `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           timestamp: Date.now(),
@@ -622,6 +650,8 @@ export function App(): React.ReactElement {
           spokenVoiceGender: voiceSelection.matchedGender,
           spokenVoiceName: voiceSelection.voice?.name,
           spokenRate: cur.settings.ttsRate,
+          groupSpeaker: cur.appMode === 'living_room' ? cur.activeRoomSeatId : undefined,
+          speakerLabel: cur.appMode === 'living_room' ? activeRoomSeat?.name : undefined,
         };
 
         chunkerRef.current?.recordContextTurn({
@@ -659,12 +689,14 @@ export function App(): React.ReactElement {
           return next;
         });
 
-        if (targetSubMode === 'phone') {
+        if (cur.appMode === 'phone_call') {
           setPhoneTurns((prev) => {
             if (isDuplicatePhoneCapture(prev)) return prev;
             return [turn, ...prev].slice(0, 50);
           });
           setActiveOutputBySubMode((prev) => ({ ...prev, phone: turn }));
+        } else if (cur.appMode === 'living_room') {
+          setRoomTurns((prev) => [...prev, turn].slice(-60));
         } else {
           setActiveOutputBySubMode((prev) => ({ ...prev, chat: turn }));
         }
@@ -1277,6 +1309,8 @@ export function App(): React.ReactElement {
         effectiveGender
       );
 
+      const activeRoomSeat = cur.roomSeats.find((s) => s.id === cur.activeRoomSeatId);
+
       const turn: TranscriptTurn = {
         id: `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         timestamp: Date.now(),
@@ -1293,6 +1327,8 @@ export function App(): React.ReactElement {
         spokenVoiceGender: voiceSelection.matchedGender,
         spokenVoiceName: voiceSelection.voice?.name,
         spokenRate: cur.settings.ttsRate,
+        groupSpeaker: cur.appMode === 'living_room' ? cur.activeRoomSeatId : undefined,
+        speakerLabel: cur.appMode === 'living_room' ? activeRoomSeat?.name : undefined,
       };
 
       chunkerRef.current?.recordContextTurn({
@@ -1310,7 +1346,11 @@ export function App(): React.ReactElement {
         persistHistory(next);
         return next;
       });
-      setActiveOutputBySubMode((prev) => ({ ...prev, chat: turn }));
+      if (cur.appMode === 'living_room') {
+        setRoomTurns((prev) => [...prev, turn].slice(-60));
+      } else {
+        setActiveOutputBySubMode((prev) => ({ ...prev, chat: turn }));
+      }
       if (cur.currentUser) {
         authService.recordTranslationActivity(cur.currentUser.id);
       }
@@ -1484,6 +1524,7 @@ export function App(): React.ReactElement {
   const handleClearHistory = () => {
     setTurns([]);
     setPhoneTurns([]);
+    setRoomTurns([]);
     setActiveOutputBySubMode({ chat: null, phone: null });
     try {
       if (currentUser) {
@@ -1579,6 +1620,7 @@ export function App(): React.ReactElement {
     setTurns(loadUserHistory(nextUser));
     setActiveOutputBySubMode({ chat: null, phone: null });
     setPhoneTurns([]);
+    setRoomTurns([]);
     setAudioResult(null);
     setAudioError(null);
     setTypedInput('');
@@ -1715,13 +1757,15 @@ export function App(): React.ReactElement {
   }
 
   return (
-    <div
-      className="h-[100dvh] max-h-[100dvh] overflow-hidden vb-canvas flex flex-col px-3 py-2 gap-2 max-w-3xl mx-auto w-full"
-      style={{
-        paddingTop: 'max(0.5rem, env(safe-area-inset-top))',
-        paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))',
-      }}
-    >
+    <div className="relative h-[100dvh] max-h-[100dvh] overflow-hidden vb-canvas w-full">
+      <FamilyBackdrop />
+      <div
+        className="relative z-10 h-full max-h-full overflow-hidden flex flex-col px-3 py-2 gap-2 max-w-3xl mx-auto w-full"
+        style={{
+          paddingTop: 'max(0.5rem, env(safe-area-inset-top))',
+          paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))',
+        }}
+      >
       {/* =================================================================
           ROW 1: ULTRA-COMPACT HEADER (h-10)
          ================================================================= */}
@@ -1825,7 +1869,7 @@ export function App(): React.ReactElement {
           ROW 2: CALM ZERO-FRICTION FAMILY MODE STRIP (h-8)
          ================================================================= */}
       <div className="h-8 shrink-0 flex items-center justify-between gap-1.5 min-w-0 w-full max-w-full">
-        {/* Left: Calm 2-Way Mode Toggle (1:1 Chat | Phone) */}
+        {/* Left: Calm 3-Way Mode Toggle (1:1 Chat | Room | Phone — defaults to 1:1 Chat) */}
         <div
           role="tablist"
           aria-label="Family mode"
@@ -1836,7 +1880,7 @@ export function App(): React.ReactElement {
             role="tab"
             aria-selected={appMode === 'face_to_face'}
             onClick={() => handleSelectFamilyMode('face_to_face')}
-            className={`h-7 px-2.5 sm:px-3 rounded-md text-[11px] sm:text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+            className={`h-7 px-2 sm:px-3 rounded-md text-[11px] sm:text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${
               uiLang === 'hi' ? 'font-devanagari leading-relaxed' : ''
             } ${
               appMode === 'face_to_face'
@@ -1851,9 +1895,26 @@ export function App(): React.ReactElement {
           <button
             type="button"
             role="tab"
+            aria-selected={appMode === 'living_room'}
+            onClick={() => handleSelectFamilyMode('living_room')}
+            className={`h-7 px-2 sm:px-3 rounded-md text-[11px] sm:text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${
+              uiLang === 'hi' ? 'font-devanagari leading-relaxed' : ''
+            } ${
+              appMode === 'living_room'
+                ? 'bg-violet-500 text-white shadow-sm'
+                : 'vb-text-secondary hover:text-violet-300'
+            }`}
+          >
+            <Users className="w-3 h-3 shrink-0" />
+            <span>{t.tabs.room}</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
             aria-selected={appMode === 'phone_call'}
             onClick={() => handleSelectFamilyMode('phone_call')}
-            className={`h-7 px-2.5 sm:px-3 rounded-md text-[11px] sm:text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+            className={`h-7 px-2 sm:px-3 rounded-md text-[11px] sm:text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${
               uiLang === 'hi' ? 'font-devanagari leading-relaxed' : ''
             } ${
               appMode === 'phone_call'
@@ -1881,7 +1942,7 @@ export function App(): React.ReactElement {
             options={accentDropdownOptions}
             onChange={(accent) => updateSettings({ englishAccent: accent })}
             mini
-            className="w-[106px] sm:w-[150px] shrink-0"
+            className="w-[88px] sm:w-[148px] shrink-0"
             placeholder="Accent"
           />
         </div>
@@ -2042,6 +2103,51 @@ export function App(): React.ReactElement {
               onOpenSettings={() => setSettingsOpen(true)}
             />
           </div>
+        ) : appMode === 'living_room' ? (
+          <LivingRoomMode
+            seats={roomSeats}
+            activeSeatId={activeRoomSeatId}
+            onSelectSeat={setActiveRoomSeatId}
+            onRenameSeat={(seatId, nextName) =>
+              setCustomSeatNames((prev) => ({ ...prev, [seatId]: nextName }))
+            }
+            turns={roomTurns}
+            direction={oneToOneDirection}
+            onChangeDirection={setOneToOneDirection}
+            status={status}
+            pipelineStage={pipelineStage}
+            isListeningAny={isListeningAny}
+            isTranslating={isTranslating}
+            liveMicLevel={liveMicLevel}
+            autoSpeak={settings.autoSpeak}
+            onToggleAutoSpeak={() => updateSettings({ autoSpeak: !settings.autoSpeak })}
+            onToggleMic={() => void handleToggleOneToOneAutoMic()}
+            onCancelMic={handleCancelBuffer}
+            onSubmitTyped={async (text) => {
+              ttsService.unlockAudio(false);
+              setAudioUnlocked(true);
+              await executeTranslation(text, {
+                speakerOverride:
+                  oneToOneDirection === 'en_to_hi'
+                    ? 'en'
+                    : oneToOneDirection === 'hi_to_en'
+                      ? 'local'
+                      : null,
+                autoDetect: oneToOneDirection === 'auto',
+              });
+            }}
+            onReplayTurn={(turn) =>
+              speakText(
+                turn.translatedText,
+                turn.targetLocale,
+                true,
+                turn.detectedVoiceGender,
+                settings.ttsRate
+              )
+            }
+            onStopAudio={handleStopAudio}
+            onClearRoom={() => setRoomTurns([])}
+          />
         ) : showBufferOverlay ? (
           /* 1:1 MODE — ACTIVE LISTEN-FIRST BUFFER STAGE */
           <section
@@ -3217,7 +3323,9 @@ export function App(): React.ReactElement {
       <ReportIssueModal
         open={reportIssueOpen}
         onClose={() => setReportIssueOpen(false)}
-        activeMode={appMode === 'phone_call' ? 'phone' : 'chat'}
+        activeMode={
+          appMode === 'phone_call' ? 'phone' : appMode === 'living_room' ? 'group' : 'chat'
+        }
         onSubmitted={(msg) => {
           setReportToast(msg);
           setTimeout(() => setReportToast(null), 3500);
@@ -3239,6 +3347,7 @@ export function App(): React.ReactElement {
         isStandalone={isStandalonePwa}
         hasAccessCode={Boolean(getActiveAccessCode())}
       />
+      </div>
     </div>
   );
 }

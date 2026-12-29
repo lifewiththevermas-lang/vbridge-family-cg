@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 900" fill="none" role="img" aria-hidden="true">
+  <defs>
+    <!-- Soft painterly ambient washes -->
+    <radialGradient id="warmAuraLeft" cx="28%" cy="46%" r="36%">
+      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.32" />
+      <stop offset="65%" stop-color="#f59e0b" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="coolAuraRight" cx="72%" cy="46%" r="36%">
+      <stop offset="0%" stop-color="#14b8a6" stop-opacity="0.28" />
+      <stop offset="65%" stop-color="#14b8a6" stop-opacity="0.07" />
+      <stop offset="100%" stop-color="#14b8a6" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="brushGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.6" />
+    </linearGradient>
+    <linearGradient id="brushTeal" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.9" />
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.55" />
+    </linearGradient>
+    <linearGradient id="bridgeArc" x1="20%" y1="50%" x2="80%" y2="50%">
+      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.5" />
+      <stop offset="50%" stop-color="#e2e8f0" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#14b8a6" stop-opacity="0.5" />
+    </linearGradient>
+  </defs>
+
+  <!-- Painterly watercolor washes -->
+  <ellipse cx="330" cy="430" rx="340" ry="300" fill="url(#warmAuraLeft)" />
+  <ellipse cx="870" cy="430" rx="340" ry="300" fill="url(#coolAuraRight)" />
+
+  <!-- Subtle connecting bridge arcs (India <-> Australia warmth) -->
+  <path d="M 380 265 Q 600 165 820 265" stroke="url(#bridgeArc)" stroke-width="2.2" stroke-dasharray="6 10" stroke-linecap="round" />
+  <path d="M 365 650 Q 600 725 835 650" stroke="url(#bridgeArc)" stroke-width="1.8" stroke-linecap="round" opacity="0.55" />
+
+  <!-- =========================================================
+       LEFT PORTRAIT: WARM GRANNY (DADI) LINE-ART PAINTING
+       ========================================================= -->
+  <g transform="translate(145, 190)" stroke="url(#brushGold)" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Painterly portrait frame ring -->
+    <circle cx="195" cy="235" r="190" stroke-width="1.6" opacity="0.35" stroke-dasharray="14 8" />
+    <!-- Saree / shawl shoulders -->
+    <path d="M 65 405 C 80 335, 130 302, 195 302 C 260 302, 310 335, 325 405" stroke-width="4.5" fill="#f59e0b" fill-opacity="0.06" />
+    <!-- Saree pallu graceful drape -->
+    <path d="M 110 398 C 145 348, 215 330, 295 348" stroke-width="3" opacity="0.8" />
+    <path d="M 128 405 C 165 362, 228 348, 305 366" stroke-width="2" opacity="0.55" />
+    <!-- Neck -->
+    <path d="M 173 272 C 173 292, 170 302, 165 308 M 217 272 C 217 292, 220 302, 225 308" stroke-width="3.2" />
+    <!-- Soft hair bun (juda) -->
+    <circle cx="195" cy="96" r="34" stroke-width="3.5" fill="#f59e0b" fill-opacity="0.07" />
+    <path d="M 172 90 Q 195 76 218 90" stroke-width="2" opacity="0.65" />
+    <!-- Silver-streaked hair framing face -->
+    <path d="M 124 198 C 118 140, 148 106, 195 106 C 242 106, 272 140, 266 198" stroke-width="4.2" fill="#f59e0b" fill-opacity="0.05" />
+    <path d="M 134 166 Q 166 134 195 142 Q 224 134 256 166" stroke-width="2.6" opacity="0.75" />
+    <!-- Gentle oval face -->
+    <path d="M 134 180 C 134 242, 158 280, 195 280 C 232 280, 256 242, 256 180" stroke-width="4" />
+    <!-- Small jhumka earrings -->
+    <circle cx="128" cy="212" r="5" stroke-width="2.4" />
+    <circle cx="262" cy="212" r="5" stroke-width="2.4" />
+    <!-- Traditional bindi -->
+    <circle cx="195" cy="176" r="4.5" fill="#fbbf24" stroke="none" opacity="0.9" />
+    <!-- Round reading glasses -->
+    <circle cx="168" cy="202" r="18" stroke-width="2.8" />
+    <circle cx="222" cy="202" r="18" stroke-width="2.8" />
+    <path d="M 186 202 Q 195 198 204 202" stroke-width="2.5" />
+    <!-- Kind smiling eyes -->
+    <path d="M 159 202 Q 168 195 177 202" stroke-width="2.8" />
+    <path d="M 213 202 Q 222 195 231 202" stroke-width="2.8" />
+    <!-- Nose & warm affectionate smile -->
+    <path d="M 195 204 Q 192 220 198 224" stroke-width="2.3" opacity="0.75" />
+    <path d="M 173 242 Q 195 258 217 242" stroke-width="3.6" />
+    <!-- Laugh lines -->
+    <path d="M 145 206 Q 140 212 144 218 M 245 206 Q 250 212 246 218" stroke-width="1.8" opacity="0.5" />
+  </g>
+
+  <!-- =========================================================
+       RIGHT PORTRAIT: WARM GRANDFATHER (DADA) LINE-ART PAINTING
+       ========================================================= -->
+  <g transform="translate(665, 190)" stroke="url(#brushTeal)" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Painterly portrait frame ring -->
+    <circle cx="195" cy="235" r="190" stroke-width="1.6" opacity="0.35" stroke-dasharray="14 8" />
+    <!-- Kurta & warm shawl shoulders -->
+    <path d="M 55 405 C 72 332, 126 298, 195 298 C 264 298, 318 332, 335 405" stroke-width="4.5" fill="#14b8a6" fill-opacity="0.06" />
+    <!-- Nehru collar / kurta placket -->
+    <path d="M 164 302 L 195 334 L 226 302" stroke-width="3.2" />
+    <path d="M 195 334 L 195 392" stroke-width="2.4" opacity="0.7" />
+    <!-- Shawl fold -->
+    <path d="M 92 365 C 140 342, 245 342, 298 365" stroke-width="2.4" opacity="0.6" />
+    <!-- Neck -->
+    <path d="M 171 272 C 171 290, 168 298, 163 305 M 219 272 C 219 290, 222 298, 227 305" stroke-width="3.2" />
+    <!-- Combed-back silver hair -->
+    <path d="M 128 190 C 122 135, 152 108, 195 108 C 238 108, 268 135, 262 190" stroke-width="4.2" fill="#14b8a6" fill-opacity="0.05" />
+    <path d="M 142 148 Q 195 126 248 148" stroke-width="2.4" opacity="0.7" />
+    <!-- Kind face contour -->
+    <path d="M 134 176 C 134 240, 156 280, 195 280 C 234 280, 256 240, 256 176" stroke-width="4" />
+    <!-- Ears -->
+    <path d="M 133 194 C 122 196, 122 222, 134 224 M 257 194 C 268 196, 268 222, 256 224" stroke-width="2.8" />
+    <!-- Rectangular vintage glasses -->
+    <rect x="148" y="186" width="38" height="28" rx="9" stroke-width="2.8" />
+    <rect x="204" y="186" width="38" height="28" rx="9" stroke-width="2.8" />
+    <path d="M 186 200 L 204 200" stroke-width="2.5" />
+    <!-- Warm twinkling eyes -->
+    <path d="M 158 200 Q 167 193 176 200" stroke-width="2.8" />
+    <path d="M 214 200 Q 223 193 232 200" stroke-width="2.8" />
+    <!-- Nose & gentle moustache -->
+    <path d="M 195 202 L 195 222" stroke-width="2.3" opacity="0.75" />
+    <path d="M 168 236 Q 182 226 195 234 Q 208 226 222 236" stroke-width="3.6" />
+    <!-- Warm grandfather smile -->
+    <path d="M 176 248 Q 195 260 214 248" stroke-width="3.2" />
+  </g>
+</svg>
