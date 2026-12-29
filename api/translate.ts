@@ -14,13 +14,14 @@ interface TranslateBody {
   tone?: 'family' | 'warm' | 'casual' | 'formal' | 'direct';
   sourceLang?: string;
   targetLang?: string;
-  model?: 'gemini-2.5-flash-lite' | 'gemini-2.5-flash' | 'gemini-4-hydrogen';
+  model?: 'gemini-2.5-flash-lite' | 'gemini-2.5-flash';
   stream?: boolean;
   rollingContext?: Array<{ speaker: string; source: string; translated: string }>;
   glossaryTerms?: Array<{ term: string; notes?: string }>;
 }
 
 const MAX_TEXT_LENGTH = MAX_TEXT_CHARS;
+const DEFAULT_MODEL = (process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash-lite') as string;
 
 const DEVANAGARI_REGEX = /[\u0900-\u097F]/;
 const HINDI_CG_ROMANIZED_REGEX =
@@ -53,6 +54,71 @@ function parseBody(raw: unknown): TranslateBody {
   return {};
 }
 
+function redactSecrets(raw: string): string {
+  return raw
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED_KEY]')
+    .replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 260);
+}
+
+function extractUpstreamStatus(err: unknown): number {
+  const e = err as { status?: number; statusCode?: number; code?: number };
+  if (typeof e?.status === 'number' && e.status >= 400 && e.status < 600) return e.status;
+  if (typeof e?.statusCode === 'number' && e.statusCode >= 400 && e.statusCode < 600) {
+    return e.statusCode;
+  }
+  if (typeof e?.code === 'number' && e.code >= 400 && e.code < 600) return e.code;
+  return 502;
+}
+
+function classifyUpstreamError(status: number): {
+  httpStatus: number;
+  upstreamStatus: number;
+  code: string;
+  error: string;
+} {
+  if (status === 400) {
+    return {
+      httpStatus: 400,
+      upstreamStatus: 400,
+      code: 'bad_request',
+      error: 'Invalid translation request (400). Please try again.',
+    };
+  }
+  if (status === 401 || status === 403) {
+    return {
+      httpStatus: status,
+      upstreamStatus: status,
+      code: 'invalid_api_key',
+      error: `Gemini API key rejected (HTTP ${status}).`,
+    };
+  }
+  if (status === 404) {
+    return {
+      httpStatus: 502,
+      upstreamStatus: 404,
+      code: 'model_not_found',
+      error: 'Configured Gemini model is unavailable (404). Please check model access.',
+    };
+  }
+  if (status === 429) {
+    return {
+      httpStatus: 429,
+      upstreamStatus: 429,
+      code: 'rate_limited',
+      error: 'Rate limited (429) — please wait a few seconds and tap Retry.',
+    };
+  }
+  return {
+    httpStatus: 502,
+    upstreamStatus: status,
+    code: 'upstream_error',
+    error: `Translation service error (HTTP ${status}) — please tap Retry.`,
+  };
+}
+
 export default async function handler(
   req: VercelRequestLike,
   res: VercelResponseLike
@@ -74,13 +140,14 @@ export default async function handler(
   const text = typeof body.text === 'string' ? body.text.trim() : '';
 
   if (!text) {
-    res.status(400).json({ error: 'Missing required "text" field.' });
+    res.status(400).json({ error: 'Missing required "text" field.', code: 'bad_request' });
     return;
   }
 
   if (text.length > MAX_TEXT_LENGTH) {
     res.status(413).json({
       error: `Input exceeds maximum allowed length of ${MAX_TEXT_LENGTH} characters.`,
+      code: 'payload_too_large',
     });
     return;
   }
@@ -113,12 +180,13 @@ export default async function handler(
         ? accent
         : 'hi-IN';
 
-  const model =
-    body.model === 'gemini-4-hydrogen'
-      ? 'gemini-4-hydrogen'
-      : body.model === 'gemini-2.5-flash'
-        ? 'gemini-2.5-flash'
-        : 'gemini-2.5-flash-lite';
+  const requestedModel =
+    body.model === 'gemini-2.5-flash' || body.model === 'gemini-2.5-flash-lite'
+      ? body.model
+      : DEFAULT_MODEL;
+  const candidateModels = Array.from(
+    new Set([requestedModel, 'gemini-2.5-flash-lite', 'gemini-2.5-flash'])
+  );
 
   const accentName = accentDisplayName(accent);
 
@@ -140,7 +208,7 @@ export default async function handler(
     'TONE: Always use a warm, affectionate, natural Family tone — respectful and gentle for grandparents/elders (use warm Hindi "आप" / affectionate terms naturally), and clear, simple, loving English for grandkids.',
     'AUSTRALIAN ENGLISH (en-AU) AWARENESS: Naturally understand casual Aussie phrasing, kids\' speech, and slang (mate, arvo, brekkie, heaps, no worries, ta, kindy, footy, sunnies, servo, takeaway, Maccas, chook, jumper, lollipop, bin) and translate the warm meaning — never stiff literal translations.',
     'HINDI + CHHATTISGARHI (hi-IN / CG) AWARENESS: Naturally recognize spoken Hindi blended with Chhattisgarhi words, grammar, and affectionate cadence (e.g., नोनी/noni = little girl/sweetheart, मया/maya = love, बने/bane = good/well, सुग्घर/sugghar = lovely/beautiful, संगवारी/sangwari = friend, मोर/mor = my, तोर/tor = your, का हाल हे/ka hal he = how are you, खा लिस का/kha lis ka = did you eat, जोहार/johar = warm greeting, दादी/दादा/नानी/नाना/बुआ/चाचा/मामा). Translate warmly into simple, natural Australian English.',
-    `When translating FROM English INTO Hindi/CG, output clear, natural Devanagari Hindi (hi-IN) that sounds warm and familiar to a Chhattisgarh family (ready for hi-IN Text-to-Speech).`,
+    'When translating FROM English INTO Hindi/CG, output clear, natural Devanagari Hindi (hi-IN) that sounds warm and familiar to a Chhattisgarh family (ready for hi-IN Text-to-Speech).',
     `When translating FROM Hindi/Chhattisgarhi INTO English, respond in warm, simple, natural ${accentName} (${accent}).`,
     'NUMBERS, TIMES & NAMES RULE: Preserve ALL digits, ages, times (7:30 pm), dates, phone numbers, and family names (Dadi, Dada, Nani, Nana, etc.) verbatim — NEVER alter, round, or drop them.',
     directionLine,
@@ -161,9 +229,7 @@ export default async function handler(
   const userPrompt = `${contextPrefix}Translate this family utterance warmly and accurately:\n"${text}"`;
 
   const started = Date.now();
-  const candidateModels = Array.from(
-    new Set([model, 'gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'])
-  );
+  let lastModel = candidateModels[0];
 
   try {
     const ai = new GoogleGenAI({ apiKey, apiVersion: 'v1beta' });
@@ -182,6 +248,7 @@ export default async function handler(
 
       let lastStreamErr: unknown = null;
       for (const activeModel of candidateModels) {
+        lastModel = activeModel;
         try {
           const streamIter = await ai.models.generateContentStream({
             model: activeModel,
@@ -203,14 +270,20 @@ export default async function handler(
 
           const cleanedOut = sanitizeOutputText(fullText);
           if (!cleanedOut) {
+            console.error(
+              `[translate] failed mode=stream model=${activeModel} status=502 latencyMs=${Date.now() - started} error=empty_stream`
+            );
             res.write(
-              `event: error\ndata: ${JSON.stringify({ error: 'Gemini returned an empty translation stream. Please tap Retry.' })}\n\n`
+              `event: error\ndata: ${JSON.stringify({
+                error: 'Gemini returned an empty translation stream. Please tap Retry.',
+                code: 'empty_response',
+                status: 502,
+              })}\n\n`
             );
             res.end();
             return;
           }
 
-          // Infer direction accurately when auto-detecting on streamed text
           const outputIsDevanagari = DEVANAGARI_REGEX.test(cleanedOut);
           const inputLooksHindiCg =
             DEVANAGARI_REGEX.test(text) || (!outputIsDevanagari && HINDI_CG_ROMANIZED_REGEX.test(text));
@@ -232,27 +305,26 @@ export default async function handler(
           return;
         } catch (streamErr) {
           lastStreamErr = streamErr;
-          const errStatus =
-            (streamErr as { status?: number; statusCode?: number })?.status ??
-            (streamErr as { status?: number; statusCode?: number })?.statusCode;
-          const rawMsg = streamErr instanceof Error ? streamErr.message : 'Upstream Gemini stream failed';
-          console.error(`[translate:stream] failed model=${activeModel} status=${errStatus ?? 'unknown'} error=${rawMsg}`);
-          if (errStatus === 404) {
+          if (extractUpstreamStatus(streamErr) === 404) {
             continue;
           }
           break;
         }
       }
 
-      const finalStatus =
-        (lastStreamErr as { status?: number; statusCode?: number })?.status ??
-        (lastStreamErr as { status?: number; statusCode?: number })?.statusCode;
+      const upstreamStatus = extractUpstreamStatus(lastStreamErr);
+      const classified = classifyUpstreamError(upstreamStatus);
+      const safeErr = redactSecrets(
+        lastStreamErr instanceof Error ? lastStreamErr.message : 'Upstream Gemini stream failed'
+      );
+      console.error(
+        `[translate] failed mode=stream model=${lastModel} status=${upstreamStatus} latencyMs=${Date.now() - started} error=${safeErr}`
+      );
       res.write(
         `event: error\ndata: ${JSON.stringify({
-          error:
-            finalStatus === 429
-              ? 'Rate limited — please wait a few seconds and tap Retry.'
-              : 'Translation service error — please tap Retry.',
+          error: classified.error,
+          code: classified.code,
+          status: classified.upstreamStatus,
         })}\n\n`
       );
       res.end();
@@ -262,6 +334,7 @@ export default async function handler(
     let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
     let lastErr: unknown = null;
     for (const activeModel of candidateModels) {
+      lastModel = activeModel;
       try {
         response = await ai.models.generateContent({
           model: activeModel,
@@ -275,7 +348,8 @@ export default async function handler(
               properties: {
                 translatedText: {
                   type: 'string',
-                  description: 'Warm, natural spoken translation ready for Text-to-Speech (Devanagari for Hindi).',
+                  description:
+                    'Warm, natural spoken translation ready for Text-to-Speech (Devanagari for Hindi).',
                 },
                 detectedTone: {
                   type: 'string',
@@ -302,12 +376,7 @@ export default async function handler(
         break;
       } catch (err) {
         lastErr = err;
-        const errStatus =
-          (err as { status?: number; statusCode?: number })?.status ??
-          (err as { status?: number; statusCode?: number })?.statusCode;
-        const rawMsg = err instanceof Error ? err.message : 'Unknown upstream error';
-        console.error(`[translate] failed model=${activeModel} status=${errStatus ?? 'unknown'} error=${rawMsg}`);
-        if (errStatus === 404) continue;
+        if (extractUpstreamStatus(err) === 404) continue;
         throw err;
       }
     }
@@ -318,7 +387,14 @@ export default async function handler(
 
     const rawText = response.text?.trim() ?? '';
     if (!rawText) {
-      res.status(502).json({ error: 'Gemini returned an empty response.' });
+      console.error(
+        `[translate] failed mode=json model=${lastModel} status=502 latencyMs=${Date.now() - started} error=empty_response`
+      );
+      res.status(502).json({
+        error: 'Gemini returned an empty response.',
+        code: 'empty_response',
+        status: 502,
+      });
       return;
     }
 
@@ -344,7 +420,9 @@ export default async function handler(
       };
       translatedText = sanitizeOutputText(parsed.translatedText ?? parsed.translation ?? '');
       if (parsed.detectedTone) detectedTone = parsed.detectedTone;
-      if (typeof parsed.altPhrase === 'string') altPhrase = sanitizeOutputText(parsed.altPhrase, 600);
+      if (typeof parsed.altPhrase === 'string') {
+        altPhrase = sanitizeOutputText(parsed.altPhrase, 600);
+      }
       if (parsed.detectedSourceLocale) detectedSourceLocale = parsed.detectedSourceLocale;
       if (parsed.resolvedTargetLocale) resolvedTargetLocale = parsed.resolvedTargetLocale;
     } catch {
@@ -352,7 +430,14 @@ export default async function handler(
     }
 
     if (!translatedText) {
-      res.status(502).json({ error: 'Translation unavailable, please try again.' });
+      console.error(
+        `[translate] failed mode=json model=${lastModel} status=502 latencyMs=${Date.now() - started} error=empty_translated_text`
+      );
+      res.status(502).json({
+        error: 'Translation unavailable, please try again.',
+        code: 'empty_response',
+        status: 502,
+      });
       return;
     }
 
@@ -364,7 +449,17 @@ export default async function handler(
       resolvedTargetLocale,
       latencyMs: Math.max(1, Date.now() - started),
     });
-  } catch {
-    res.status(502).json({ error: 'Translation unavailable, please try again.' });
+  } catch (err) {
+    const upstreamStatus = extractUpstreamStatus(err);
+    const classified = classifyUpstreamError(upstreamStatus);
+    const safeErr = redactSecrets(err instanceof Error ? err.message : 'Unknown upstream error');
+    console.error(
+      `[translate] failed mode=json model=${lastModel} status=${upstreamStatus} latencyMs=${Date.now() - started} error=${safeErr}`
+    );
+    res.status(classified.httpStatus).json({
+      error: classified.error,
+      code: classified.code,
+      status: classified.upstreamStatus,
+    });
   }
 }

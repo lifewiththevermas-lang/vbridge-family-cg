@@ -17,6 +17,7 @@ interface TranslateAudioBody {
 
 const MAX_BASE64_LENGTH = MAX_AUDIO_BASE64_CHARS;
 const MIN_BASE64_LENGTH = 350;
+const DEFAULT_MODEL = (process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash-lite') as string;
 
 function parseBody(raw: unknown): TranslateAudioBody {
   if (!raw) return {};
@@ -54,6 +55,71 @@ function sanitizeMimeType(mime?: string): string {
   return 'audio/webm';
 }
 
+function redactSecrets(raw: string): string {
+  return raw
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED_KEY]')
+    .replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 260);
+}
+
+function extractUpstreamStatus(err: unknown): number {
+  const e = err as { status?: number; statusCode?: number; code?: number };
+  if (typeof e?.status === 'number' && e.status >= 400 && e.status < 600) return e.status;
+  if (typeof e?.statusCode === 'number' && e.statusCode >= 400 && e.statusCode < 600) {
+    return e.statusCode;
+  }
+  if (typeof e?.code === 'number' && e.code >= 400 && e.code < 600) return e.code;
+  return 502;
+}
+
+function classifyUpstreamError(status: number): {
+  httpStatus: number;
+  upstreamStatus: number;
+  code: string;
+  error: string;
+} {
+  if (status === 400) {
+    return {
+      httpStatus: 400,
+      upstreamStatus: 400,
+      code: 'bad_request',
+      error: 'Invalid audio translation request (400). Please try recording again.',
+    };
+  }
+  if (status === 401 || status === 403) {
+    return {
+      httpStatus: status,
+      upstreamStatus: status,
+      code: 'invalid_api_key',
+      error: `Gemini API key rejected (HTTP ${status}).`,
+    };
+  }
+  if (status === 404) {
+    return {
+      httpStatus: 502,
+      upstreamStatus: 404,
+      code: 'model_not_found',
+      error: 'Configured Gemini model is unavailable (404). Please check model access.',
+    };
+  }
+  if (status === 429) {
+    return {
+      httpStatus: 429,
+      upstreamStatus: 429,
+      code: 'rate_limited',
+      error: 'Rate limited (429) — please wait a few seconds and tap Retry.',
+    };
+  }
+  return {
+    httpStatus: 502,
+    upstreamStatus: status,
+    code: 'upstream_error',
+    error: `Audio translation failed (HTTP ${status}). Please tap Retry.`,
+  };
+}
+
 export default async function handler(
   req: VercelRequestLike,
   res: VercelResponseLike
@@ -75,12 +141,15 @@ export default async function handler(
   const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
 
   if (!audioBase64 || audioBase64.length < MIN_BASE64_LENGTH) {
-    res.status(400).json({ error: 'Audio clip was empty or too short.' });
+    res.status(400).json({ error: 'Audio clip was empty or too short.', code: 'bad_request' });
     return;
   }
 
   if (audioBase64.length > MAX_BASE64_LENGTH) {
-    res.status(413).json({ error: 'Audio clip exceeds maximum allowed size.' });
+    res.status(413).json({
+      error: 'Audio clip exceeds maximum allowed size.',
+      code: 'payload_too_large',
+    });
     return;
   }
 
@@ -110,12 +179,18 @@ export default async function handler(
 
   const started = Date.now();
   const uploadBytes = Math.round((audioBase64.length * 3) / 4);
-  const candidateModels = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+  const candidateModels = Array.from(
+    new Set([DEFAULT_MODEL, 'gemini-2.5-flash-lite', 'gemini-2.5-flash'])
+  );
+  let lastModel = candidateModels[0];
+
   try {
     const ai = new GoogleGenAI({ apiKey, apiVersion: 'v1beta' });
     let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
     let lastErr: unknown = null;
+
     for (const activeModel of candidateModels) {
+      lastModel = activeModel;
       try {
         response = await ai.models.generateContent({
           model: activeModel,
@@ -170,20 +245,19 @@ export default async function handler(
                   enum: ['male', 'female', 'unknown'],
                 },
               },
-              required: ['transcript', 'translatedText', 'detectedSourceLocale', 'resolvedTargetLocale'],
+              required: [
+                'transcript',
+                'translatedText',
+                'detectedSourceLocale',
+                'resolvedTargetLocale',
+              ],
             },
           },
         });
         break;
       } catch (err) {
         lastErr = err;
-        const errStatus =
-          (err as { status?: number; statusCode?: number })?.status ??
-          (err as { status?: number; statusCode?: number })?.statusCode;
-        console.error(
-          `[translate-audio] model=${activeModel} failed status=${errStatus ?? 'unknown'} error=${err instanceof Error ? err.message : 'unknown'}`
-        );
-        if (errStatus === 404) continue;
+        if (extractUpstreamStatus(err) === 404) continue;
         throw err;
       }
     }
@@ -195,7 +269,14 @@ export default async function handler(
     const rawText = response.text?.trim() ?? '';
     const latencyMs = Math.max(1, Date.now() - started);
     if (!rawText) {
-      res.status(502).json({ error: 'Translation unavailable, please try again.' });
+      console.error(
+        `[translate-audio] failed model=${lastModel} status=502 uploadBytes=${uploadBytes} mime=${mimeType} latencyMs=${latencyMs} error=empty_response`
+      );
+      res.status(502).json({
+        error: 'Translation unavailable, please try again.',
+        code: 'empty_response',
+        status: 502,
+      });
       return;
     }
 
@@ -229,7 +310,7 @@ export default async function handler(
     const resolvedTargetLocale = parsed.resolvedTargetLocale || fallbackTarget;
 
     console.info(
-      `[translate-audio] ok uploadBytes=${uploadBytes} mime=${mimeType} latencyMs=${latencyMs} dir=${direction}`
+      `[translate-audio] ok model=${lastModel} uploadBytes=${uploadBytes} mime=${mimeType} latencyMs=${latencyMs} dir=${direction}`
     );
 
     res.status(200).json({
@@ -244,43 +325,17 @@ export default async function handler(
     });
   } catch (err) {
     const latencyMs = Math.max(1, Date.now() - started);
-    const errObj = err as { status?: number; code?: number; message?: string };
-    const status =
-      typeof errObj?.status === 'number'
-        ? errObj.status
-        : typeof errObj?.code === 'number'
-          ? errObj.code
-          : 502;
-    const rawMsg = err instanceof Error ? err.message : 'Unknown upstream error';
+    const upstreamStatus = extractUpstreamStatus(err);
+    const classified = classifyUpstreamError(upstreamStatus);
+    const safeErr = redactSecrets(err instanceof Error ? err.message : 'Unknown upstream error');
     console.error(
-      `[translate-audio] failed status=${status} uploadBytes=${uploadBytes} mime=${mimeType} latencyMs=${latencyMs} error=${rawMsg}`
+      `[translate-audio] failed model=${lastModel} status=${upstreamStatus} uploadBytes=${uploadBytes} mime=${mimeType} latencyMs=${latencyMs} error=${safeErr}`
     );
 
-    if (status === 429) {
-      res.status(429).json({
-        error: 'Rate limited (429) — please wait a few seconds and tap Retry.',
-        code: 'rate_limited',
-        latencyMs,
-        uploadBytes,
-      });
-      return;
-    }
-
-    if (status === 401 || status === 403) {
-      res.status(status).json({
-        error: `Gemini API key rejected (HTTP ${status}).`,
-        code: 'invalid_api_key',
-        latencyMs,
-        uploadBytes,
-      });
-      return;
-    }
-
-    const safeHttpStatus =
-      status === 404 ? 502 : status >= 400 && status < 600 ? status : 502;
-    res.status(safeHttpStatus).json({
-      error: `Audio translation failed (HTTP ${status}). Please tap Retry.`,
-      code: 'upstream_error',
+    res.status(classified.httpStatus).json({
+      error: classified.error,
+      code: classified.code,
+      status: classified.upstreamStatus,
       latencyMs,
       uploadBytes,
     });
