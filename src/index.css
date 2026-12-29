@@ -214,6 +214,11 @@ html.light .text-rose-200,
 html.light .text-rose-300 {
   color: #be123c !important;
 }
+html.light .text-violet-200,
+html.light .text-violet-300,
+html.light .text-violet-400 {
+  color: #6d28d9 !important;
+}
 html.light .bg-slate-700\/60,
 html.light .bg-slate-700\/70 {
   background-color: #e2e8f0 !important;
@@ -271,7 +276,8 @@ textarea:focus-visible,
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .respect-motion {
+  .respect-motion,
+  .respect-motion * {
     animation: none !important;
     transition: none !important;
   }

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vbridge-family-v39';
+const CACHE_NAME = 'vbridge-family-v40';
 const APP_SHELL = [
   '/',
   '/index.html',

@@ -388,6 +388,7 @@ export function App(): React.ReactElement {
 
   // Latest ref so async STT/Chunker callbacks never use stale closures
   const stateRef = useRef({
+    uiLang,
     activeSpeaker,
     settings,
     glossary,
@@ -403,6 +404,7 @@ export function App(): React.ReactElement {
     isMasterAdmin,
   });
   stateRef.current = {
+    uiLang,
     activeSpeaker,
     settings,
     glossary,
@@ -664,7 +666,7 @@ export function App(): React.ReactElement {
           effectiveGender
         );
 
-        const defaultGuestLabel = uiLang === 'hi' ? 'मेहमान' : 'Guest';
+        const defaultGuestLabel = cur.uiLang === 'hi' ? 'मेहमान' : 'Guest';
 
         const turn: TranscriptTurn = {
           id: `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -775,6 +777,7 @@ export function App(): React.ReactElement {
           setStatus(audioPipelineRef.current?.isRunning() ? 'listening' : 'idle');
         }
       } catch (err) {
+        if (reqSeq !== turnRequestSeqRef.current) return;
         setRetryPayload({
           text: cleaned,
           speakerOverride: options.speakerOverride,
@@ -817,9 +820,11 @@ export function App(): React.ReactElement {
         }
         setStatus(audioPipelineRef.current?.isRunning() ? 'listening' : 'idle');
       } finally {
-        setIsTranslating(false);
-        setStreamingText('');
-        setPipelineStage(audioPipelineRef.current?.isRunning() ? 'listening' : 'ready');
+        if (reqSeq === turnRequestSeqRef.current) {
+          setIsTranslating(false);
+          setStreamingText('');
+          setPipelineStage(audioPipelineRef.current?.isRunning() ? 'listening' : 'ready');
+        }
       }
     },
     [persistHistory, speakText]
@@ -948,6 +953,10 @@ export function App(): React.ReactElement {
     });
 
     return () => {
+      if (callerPauseTimerRef.current) {
+        clearTimeout(callerPauseTimerRef.current);
+        callerPauseTimerRef.current = null;
+      }
       unsubscribeTts();
       pipeline.destroy();
       liveMicRecorderRef.current?.cancel();
@@ -987,6 +996,7 @@ export function App(): React.ReactElement {
   };
 
   const resetActiveCapture = () => {
+    turnRequestSeqRef.current += 1;
     if (callerPauseTimerRef.current) {
       clearTimeout(callerPauseTimerRef.current);
       callerPauseTimerRef.current = null;
@@ -1378,16 +1388,19 @@ export function App(): React.ReactElement {
         }
       }
 
-      const defaultGuestLabel = uiLang === 'hi' ? 'मेहमान' : 'Guest';
+      const defaultGuestLabel = cur.uiLang === 'hi' ? 'मेहमान' : 'Guest';
       const derivedGenderPref: VoiceGenderPreference =
-        matchedSeat && matchedSeat.voiceGender !== 'auto'
-          ? matchedSeat.voiceGender
-          : cur.settings.voiceGenderPreference;
-      const derivedTtsRate = matchedSeat
-        ? matchedSeat.ttsRate
-        : data.resolvedTargetLocale === 'hi-IN' && Math.abs(cur.settings.ttsRate - 1.0) < 0.01
-          ? 0.92
-          : cur.settings.ttsRate;
+        cur.settings.voiceGenderPreference !== 'auto'
+          ? cur.settings.voiceGenderPreference
+          : (matchedSeat?.voiceGender ?? 'auto');
+      const hasCustomRate = Math.abs(cur.settings.ttsRate - 1.0) >= 0.01;
+      const derivedTtsRate = hasCustomRate
+        ? cur.settings.ttsRate
+        : matchedSeat
+          ? matchedSeat.ttsRate
+          : data.resolvedTargetLocale === 'hi-IN'
+            ? 0.92
+            : cur.settings.ttsRate;
 
       const effectiveGender = resolveEffectiveGender(derivedGenderPref, data.detectedVoiceGender);
       const voiceSelection = ttsService.selectVoice(
@@ -1456,6 +1469,7 @@ export function App(): React.ReactElement {
       }
     } catch (err) {
       clearTimeout(stageTimer);
+      if (reqSeq !== turnRequestSeqRef.current) return;
       const msg = err instanceof Error ? err.message : 'Voice translation failed.';
       // Local Vite dev without Vercel /api/translate-audio — fall back cleanly to Web Speech STT
       // (Never latch false on transient upstream 502/503/404 API errors!)
@@ -1484,7 +1498,10 @@ export function App(): React.ReactElement {
       setStatus('idle');
     } finally {
       clearTimeout(stageTimer);
-      setIsTranslating(false);
+      if (reqSeq === turnRequestSeqRef.current) {
+        setIsTranslating(false);
+        setPipelineStage((prev) => (prev === 'uploading' || prev === 'translating' ? 'ready' : prev));
+      }
     }
   };
 
@@ -1495,6 +1512,7 @@ export function App(): React.ReactElement {
 
     finalizingAudioRef.current = true;
     liveMicRecorderRef.current = null;
+    const seq = turnRequestSeqRef.current;
     const cur = stateRef.current;
     const dir = oneToOneDirection;
 
@@ -1503,6 +1521,11 @@ export function App(): React.ReactElement {
       setLiveMicLevel(0);
       setActiveSpeaker(null);
 
+      // Abort cleanly if mode switch, cancel, or logout occurred while recorder.stop() was pending
+      if (seq !== turnRequestSeqRef.current) {
+        return;
+      }
+
       if (!rec || rec.blob.size < 350 || rec.durationMs < 250) {
         setRetryAudioPayload(null);
         setPipelineStage('ready');
@@ -1510,7 +1533,10 @@ export function App(): React.ReactElement {
         setNotice({
           kind: 'api_error',
           title: 'No speech detected',
-          message: 'Could not hear speech — tap Speak and talk clearly near the microphone.',
+          message:
+            cur.uiLang === 'hi'
+              ? 'आवाज़ साफ़ नहीं सुनाई दी — कृपया बोलें दबाकर माइक के पास बोलें।'
+              : 'Could not hear speech — tap Speak and talk clearly near the microphone.',
         });
         return;
       }
@@ -1524,7 +1550,7 @@ export function App(): React.ReactElement {
           kind: 'api_error',
           title: 'Only background chatter heard',
           message:
-            uiLang === 'hi'
+            cur.uiLang === 'hi'
               ? 'सिर्फ़ हल्का शोर सुनाई दिया — कृपया थोड़ा स्पष्ट बोलें।'
               : 'Only faint background chatter heard — please speak a bit closer to the phone.',
         });
@@ -1540,6 +1566,12 @@ export function App(): React.ReactElement {
           medianCentroidHz: rec.medianCentroidHz,
         },
       });
+    } catch {
+      if (seq === turnRequestSeqRef.current) {
+        setLiveMicLevel(0);
+        setPipelineStage('ready');
+        setStatus('idle');
+      }
     } finally {
       finalizingAudioRef.current = false;
     }
@@ -1560,8 +1592,12 @@ export function App(): React.ReactElement {
 
     if (isTranslating || finalizingAudioRef.current) return;
 
+    // Cancel any pending getUserMedia recorder before creating a fresh one (prevents orphaned track on rapid double-tap)
+    liveMicRecorderRef.current?.cancel();
+    liveMicRecorderRef.current = null;
+
     // Reset all transient turn buffers so the previous speaker's text can never leak into this turn
-    turnRequestSeqRef.current += 1;
+    const startSeq = ++turnRequestSeqRef.current;
     setNotice(null);
     setStreamingText('');
     setRetryPayload(null);
@@ -1597,11 +1633,16 @@ export function App(): React.ReactElement {
       const started = await recorder.start({
         autoSendOnSilenceMs: settings.autoTranslateOnPause ? 2000 : null,
       });
-      if (started) {
-        setPipelineStage('listening');
-        setStatus('listening');
+      if (!started || startSeq !== turnRequestSeqRef.current) {
+        recorder.cancel();
+        if (liveMicRecorderRef.current === recorder) {
+          liveMicRecorderRef.current = null;
+        }
         return;
       }
+      setPipelineStage('listening');
+      setStatus('listening');
+      return;
     }
 
     // Graceful Web Speech fallback (offline or local Vite preview without serverless API)
@@ -1694,6 +1735,10 @@ export function App(): React.ReactElement {
     const handlePageHide = () => {
       audioPipelineRef.current?.stop();
       liveMicRecorderRef.current?.cancel();
+      liveMicRecorderRef.current = null;
+      addSpeakerRecorderRef.current?.cancel();
+      addSpeakerRecorderRef.current = null;
+      setAddingSpeakerStage('idle');
       ttsService.stop();
     };
     const handleVisibility = () => {
@@ -1796,22 +1841,21 @@ export function App(): React.ReactElement {
   const finalizeAddSpeakerVoice = async () => {
     const recorder = addSpeakerRecorderRef.current;
     if (!recorder || !recorder.isRunning()) return;
+    addSpeakerRecorderRef.current = null;
     setAddingSpeakerStage('processing');
     setAddSpeakerStatusMsg(null);
-    const rec = await recorder.stop();
-    addSpeakerRecorderRef.current = null;
-
-    if (!rec || rec.blob.size < 350 || rec.durationMs < 250) {
-      setAddingSpeakerStage('idle');
-      setAddSpeakerStatusMsg(
-        uiLang === 'hi'
-          ? 'आवाज़ साफ़ नहीं सुनाई दी — कृपया फिर बोलें या नाम लिखें।'
-          : 'Could not hear clearly — try again or type the name below.'
-      );
-      return;
-    }
 
     try {
+      const rec = await recorder.stop();
+      if (!rec || rec.blob.size < 350 || rec.durationMs < 250) {
+        setAddSpeakerStatusMsg(
+          stateRef.current.uiLang === 'hi'
+            ? 'आवाज़ साफ़ नहीं सुनाई दी — कृपया फिर बोलें या नाम लिखें।'
+            : 'Could not hear clearly — try again or type the name below.'
+        );
+        return;
+      }
+
       const data = await translationService.translateLiveAudioBlob(rec.blob, {
         direction: 'auto',
         englishLocale: stateRef.current.resolvedEnglishLocale,
@@ -1821,7 +1865,7 @@ export function App(): React.ReactElement {
       const introText = (data.transcript || data.translatedText || '').trim();
       if (!introText) {
         setAddSpeakerStatusMsg(
-          uiLang === 'hi'
+          stateRef.current.uiLang === 'hi'
             ? 'नाम समझ नहीं आया — कृपया फिर बोलें या लिखें।'
             : 'Could not catch the name — try again or type it below.'
         );
@@ -1835,7 +1879,7 @@ export function App(): React.ReactElement {
       }
     } catch {
       setAddSpeakerStatusMsg(
-        uiLang === 'hi'
+        stateRef.current.uiLang === 'hi'
           ? 'वॉइस कैप्चर विफल रहा — आप नीचे नाम लिख सकते हैं।'
           : 'Voice capture unavailable — you can type the name below.'
       );
@@ -2736,8 +2780,10 @@ export function App(): React.ReactElement {
                     latestTurn.translatedText,
                     latestTurn.targetLocale,
                     true,
-                    latestTurn.detectedVoiceGender,
-                    settings.ttsRate
+                    latestTurn.spokenVoiceGender ?? latestTurn.detectedVoiceGender,
+                    Math.abs(settings.ttsRate - 1.0) >= 0.01
+                      ? settings.ttsRate
+                      : (latestTurn.spokenRate ?? settings.ttsRate)
                   )
                 }
                 className="h-9 rounded-lg vb-card hover:border-teal-400 disabled:opacity-40 font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
@@ -3194,14 +3240,30 @@ export function App(): React.ReactElement {
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 text-[10px] vb-text-muted tabular-nums">
-                      <span
-                        className={`font-bold ${
-                          turn.speaker === 'en' ? 'text-teal-400' : 'text-amber-400'
-                        }`}
-                      >
-                        {turn.sourceLocale} → {turn.targetLocale}
-                      </span>
-                      <span>
+                      <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-full font-extrabold border ${
+                            DEVANAGARI_RE.test(turn.speakerLabel ?? '') || uiLang === 'hi'
+                              ? 'font-devanagari leading-relaxed'
+                              : ''
+                          } ${
+                            turn.overlap
+                              ? 'bg-amber-500/20 text-amber-300 border-amber-400/50'
+                              : 'bg-violet-500/15 text-violet-200 border-violet-400/40'
+                          }`}
+                        >
+                          {turn.speakerLabel || (uiLang === 'hi' ? 'मेहमान' : 'Guest')}
+                          {turn.overlap ? ` • ${uiLang === 'hi' ? 'एक साथ' : 'Overlap'}` : ''}
+                        </span>
+                        <span
+                          className={`font-bold ${
+                            turn.speaker === 'en' ? 'text-teal-400' : 'text-amber-400'
+                          }`}
+                        >
+                          {turn.sourceLocale} → {turn.targetLocale}
+                        </span>
+                      </div>
+                      <span className="shrink-0">
                         {new Date(turn.timestamp).toLocaleTimeString([], {
                           hour: '2-digit',
                           minute: '2-digit',
@@ -3230,8 +3292,10 @@ export function App(): React.ReactElement {
                             turn.translatedText,
                             turn.targetLocale,
                             true,
-                            turn.detectedVoiceGender,
-                            settings.ttsRate
+                            turn.spokenVoiceGender ?? turn.detectedVoiceGender,
+                            Math.abs(settings.ttsRate - 1.0) >= 0.01
+                              ? settings.ttsRate
+                              : (turn.spokenRate ?? settings.ttsRate)
                           )
                         }
                         className="h-8 inline-flex items-center gap-1 rounded-lg vb-card px-2.5 text-xs font-semibold cursor-pointer"

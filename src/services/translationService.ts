@@ -1160,7 +1160,10 @@ class TranslationOrchestrator {
     }
 
     // 5. Offline & not an exact phrasebook match: NEVER guess or invent a translation.
-    throw new TranslationError('missing_key', MISSING_KEY_MESSAGE);
+    throw new TranslationError(
+      'offline',
+      'You are offline. Reconnect to translate, or tap Family Phrases.'
+    );
   }
 
   async testApiKey(

@@ -541,6 +541,7 @@ export class AudioPipelineService {
       if (code === 'not-allowed' || code === 'service-not-allowed') {
         this.activeSession = false;
         this.clearTimers();
+        this.stopPitchDetection();
         this.callbacks.onStatusChange('error');
         this.callbacks.onNotice({
           kind: 'permission_denied',
@@ -555,6 +556,7 @@ export class AudioPipelineService {
       if (code === 'audio-capture') {
         this.activeSession = false;
         this.clearTimers();
+        this.stopPitchDetection();
         this.callbacks.onStatusChange('error');
         this.callbacks.onNotice({
           kind: 'audio_capture',
@@ -573,6 +575,7 @@ export class AudioPipelineService {
         if (isOffline) {
           this.activeSession = false;
           this.clearTimers();
+          this.stopPitchDetection();
           this.callbacks.onStatusChange('paused');
           this.callbacks.onNotice({
             kind: 'offline',
@@ -590,6 +593,7 @@ export class AudioPipelineService {
         if (failedImmediately || isLikelyEmbeddedOrRestrictedBrowser()) {
           this.activeSession = false;
           this.clearTimers();
+          this.stopPitchDetection();
           this.callbacks.onStatusChange('paused');
           this.callbacks.onNotice({
             kind: 'embedded_preview',
@@ -605,6 +609,7 @@ export class AudioPipelineService {
         if (this.consecutiveErrorCount >= 2) {
           this.activeSession = false;
           this.clearTimers();
+          this.stopPitchDetection();
           this.callbacks.onStatusChange('paused');
           this.callbacks.onNotice({
             kind: 'network',
@@ -774,6 +779,13 @@ export class AudioPipelineService {
       const ctx = new AudioCtx();
       if (ctx.state === 'suspended') {
         await ctx.resume().catch(() => undefined);
+      }
+
+      // Re-check after the async resume: stop/destroy/echo-guard may have run meanwhile
+      if (!this.activeSession || this.pausedForEchoGuard || token !== this.pitchSessionToken) {
+        stream.getTracks().forEach((track) => track.stop());
+        void ctx.close().catch(() => undefined);
+        return;
       }
 
       const source = ctx.createMediaStreamSource(stream);

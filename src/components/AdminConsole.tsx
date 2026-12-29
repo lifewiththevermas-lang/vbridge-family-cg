@@ -166,12 +166,12 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   };
 
   useEffect(() => {
+    // Never bootstrap/persist local admin state for unauthenticated visitors
+    if (!adminSession) return;
     void authService.ensureMasterAdmin().then((state) => {
       setAdminState(state);
     });
-    if (adminSession) {
-      refreshData();
-    }
+    refreshData();
   }, [adminSession]);
 
   useEffect(() => {
@@ -235,10 +235,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
             createdAt: Date.now(),
           };
           try {
-            window.localStorage.setItem(
-              'vozbridge_admin_session_v1',
-              JSON.stringify(serverSession)
-            );
+            authService.setAdminSession(serverSession);
           } catch {
             // ignore
           }
@@ -253,9 +250,15 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
         setLoginError(errData.error || 'Invalid admin passcode.');
         return;
       }
-      // 404 / 503 (local Vite preview without Vercel API runtime) falls through to local admin auth
+      // 404 / 503 (local Vite preview without Vercel API runtime) falls through to local admin auth (DEV only)
     } catch {
-      // Local static preview fallback
+      // Local static preview fallback (DEV only)
+    }
+
+    // Production: server-side /api/admin-auth is mandatory — never fall back to client-side credentials
+    if (!import.meta.env.DEV) {
+      setLoginError('Admin sign-in is temporarily unavailable. Please try again shortly.');
+      return;
     }
 
     const res = await authService.signInAdmin(username, password);
@@ -286,6 +289,13 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   };
 
   const handleAdminLogout = () => {
+    // Revoke the HttpOnly server session cookie too (best-effort)
+    void fetch('/api/admin-auth', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'revoke' }),
+    }).catch(() => undefined);
     authService.logoutAdmin();
     setAdminSession(null);
   };
@@ -469,7 +479,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                     required
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    placeholder="SUM&SUN"
+                    placeholder="Admin username"
                     autoComplete="username"
                     className="w-full min-h-[48px] rounded-xl vb-subtle px-3.5 text-sm outline-none focus:border-indigo-400"
                   />

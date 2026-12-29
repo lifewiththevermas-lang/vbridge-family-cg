@@ -71,7 +71,9 @@ const KEYS = {
 } as const;
 
 export const MASTER_ADMIN_USERNAME = 'SUM&SUN';
-const INITIAL_ADMIN_PASS = 'Peterpan';
+// Local dev-only bootstrap passcode. Stripped from production bundles (import.meta.env.DEV === false);
+// production admin auth must go through server-side /api/admin-auth (process.env.ADMIN_PASSCODE).
+const INITIAL_ADMIN_PASS: string = import.meta.env.DEV ? 'Peterpan' : '';
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_DURATION_MS = 60_000;
 
@@ -860,7 +862,9 @@ class AuthService {
     }
 
     const passSalt = generateRandomSaltHex(16);
-    const passHash = await hashPasswordWithSalt(INITIAL_ADMIN_PASS, passSalt);
+    // In production, seed an unguessable random local passcode (local fallback is disabled anyway).
+    const bootstrapPass = INITIAL_ADMIN_PASS || generateRandomSaltHex(24);
+    const passHash = await hashPasswordWithSalt(bootstrapPass, passSalt);
     const recoveryKey = generateRecoveryKey();
     const recSalt = generateRandomSaltHex(16);
     const recHash = await hashPasswordWithSalt(recoveryKey, recSalt);
@@ -872,21 +876,32 @@ class AuthService {
       passwordSalt: passSalt,
       recoveryKeyHash: recHash,
       recoveryKeySalt: recSalt,
-      recoveryKeyPreview: recoveryKey,
+      recoveryKeyPreview: '',
       createdAt: now,
       updatedAt: now,
     };
     writeJson(window.localStorage, KEYS.ADMIN_STATE, state);
-    return state;
+    // Return ephemeral preview once on initial generation without persisting plaintext to localStorage
+    return { ...state, recoveryKeyPreview: recoveryKey };
   }
 
   getAdminSession(): AdminSession | null {
     return readJson<AdminSession | null>(window.sessionStorage, KEYS.ADMIN_SESSION, null);
   }
 
+  setAdminSession(session: AdminSession): void {
+    writeJson(window.sessionStorage, KEYS.ADMIN_SESSION, session);
+  }
+
   logoutAdmin(): void {
     try {
       window.sessionStorage.removeItem(KEYS.ADMIN_SESSION);
+    } catch {
+      // ignore
+    }
+    try {
+      // Clear any legacy session copy previously written to localStorage
+      window.localStorage.removeItem(KEYS.ADMIN_SESSION);
     } catch {
       // ignore
     }
