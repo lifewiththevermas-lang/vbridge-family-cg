@@ -21,7 +21,6 @@ interface TranslateBody {
 }
 
 const MAX_TEXT_LENGTH = MAX_TEXT_CHARS;
-const DEFAULT_MODEL = (process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash-lite') as string;
 
 const DEVANAGARI_REGEX = /[\u0900-\u097F]/;
 const HINDI_CG_ROMANIZED_REGEX =
@@ -180,12 +179,17 @@ export default async function handler(
         ? accent
         : 'hi-IN';
 
+  const envModel = process.env.GEMINI_MODEL?.trim();
   const requestedModel =
     body.model === 'gemini-2.5-flash' || body.model === 'gemini-2.5-flash-lite'
       ? body.model
-      : DEFAULT_MODEL;
+      : envModel || 'gemini-2.5-flash-lite';
   const candidateModels = Array.from(
-    new Set([requestedModel, 'gemini-2.5-flash-lite', 'gemini-2.5-flash'])
+    new Set(
+      [envModel, requestedModel, 'gemini-2.5-flash-lite', 'gemini-2.5-flash'].filter(
+        (m): m is string => Boolean(m)
+      )
+    )
   );
 
   const accentName = accentDisplayName(accent);

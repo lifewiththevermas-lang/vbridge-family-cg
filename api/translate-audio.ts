@@ -17,7 +17,6 @@ interface TranslateAudioBody {
 
 const MAX_BASE64_LENGTH = MAX_AUDIO_BASE64_CHARS;
 const MIN_BASE64_LENGTH = 350;
-const DEFAULT_MODEL = (process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash-lite') as string;
 
 function parseBody(raw: unknown): TranslateAudioBody {
   if (!raw) return {};
@@ -179,8 +178,13 @@ export default async function handler(
 
   const started = Date.now();
   const uploadBytes = Math.round((audioBase64.length * 3) / 4);
+  const envModel = process.env.GEMINI_MODEL?.trim();
   const candidateModels = Array.from(
-    new Set([DEFAULT_MODEL, 'gemini-2.5-flash-lite', 'gemini-2.5-flash'])
+    new Set(
+      [envModel, 'gemini-2.5-flash-lite', 'gemini-2.5-flash'].filter((m): m is string =>
+        Boolean(m)
+      )
+    )
   );
   let lastModel = candidateModels[0];
 
