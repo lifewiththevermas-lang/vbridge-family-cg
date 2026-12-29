@@ -1336,11 +1336,8 @@ export function App(): React.ReactElement {
       clearTimeout(stageTimer);
       const msg = err instanceof Error ? err.message : 'Voice translation failed.';
       // Local Vite dev without Vercel /api/translate-audio — fall back cleanly to Web Speech STT
-      if (
-        msg.toLowerCase().includes('requires the live') ||
-        msg.toLowerCase().includes('unavailable') ||
-        msg.includes('404')
-      ) {
+      // (Never latch false on transient upstream 502/503/404 API errors!)
+      if (msg.toLowerCase().includes('requires the deployed backend')) {
         liveAudioBackendAvailableRef.current = false;
         setRetryAudioPayload(null);
         setPipelineStage('ready');
@@ -1890,11 +1887,13 @@ export function App(): React.ReactElement {
         </div>
       </div>
 
-      {/* Compact Dismissible Notice Strip (stays compact so zero outer scroll) */}
+      {/* Compact Dismissible Notice Strip (warm, localized, readable without clipping) */}
       {notice && (
         <div
           role="alert"
           className={`shrink-0 rounded-xl border px-3 py-2 flex items-center justify-between gap-2 text-xs ${
+            uiLang === 'hi' ? 'font-devanagari' : ''
+          } ${
             notice.kind === 'embedded_preview' ||
             notice.kind === 'offline' ||
             notice.kind === 'missing_key'
@@ -1902,9 +1901,29 @@ export function App(): React.ReactElement {
               : 'border-rose-500/45 bg-rose-500/12 text-rose-200'
           }`}
         >
-          <div className="flex items-center gap-2 min-w-0 flex-1">
-            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate font-semibold">{notice.message}</span>
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <span className="font-semibold leading-relaxed break-words">
+              {(() => {
+                const raw = notice.message;
+                if (notice.kind === 'offline') {
+                  return uiLang === 'hi'
+                    ? 'इंटरनेट बंद है। जुड़ने के बाद फिर कोशिश करें।'
+                    : 'You are offline. Reconnect and tap Retry.';
+                }
+                if (/\b429\b|rate limit/i.test(raw)) {
+                  return uiLang === 'hi'
+                    ? 'अभी थोड़ा व्यस्त है — कुछ सेकंड रुकें और फिर कोशिश करें।'
+                    : 'A little busy right now — wait a few seconds and tap Retry.';
+                }
+                if (/\b(502|503|504)\b|service error|unavailable|timed out/i.test(raw)) {
+                  return uiLang === 'hi'
+                    ? 'अनुवाद सेवा में थोड़ी देरी है — कृपया फिर कोशिश करें।'
+                    : 'Translation hiccup — please tap Retry.';
+                }
+                return raw;
+              })()}
+            </span>
           </div>
           <div className="flex items-center gap-1 shrink-0">
             {(retryAudioPayload || retryPayload) &&
@@ -1931,7 +1950,7 @@ export function App(): React.ReactElement {
                   }}
                   className="h-7 px-2.5 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 font-extrabold text-[11px] cursor-pointer"
                 >
-                  Retry
+                  {uiLang === 'hi' ? 'फिर कोशिश करें' : 'Retry'}
                 </button>
               )}
             {(notice.kind === 'missing_key' ||
@@ -1942,13 +1961,14 @@ export function App(): React.ReactElement {
                 onClick={() => setSettingsOpen(true)}
                 className="h-7 px-2 rounded-lg vb-card font-bold text-[11px] cursor-pointer"
               >
-                Settings
+                {uiLang === 'hi' ? 'सेटिंग्स' : 'Settings'}
               </button>
             )}
             <button
               type="button"
               onClick={() => {
                 setNotice(null);
+                setRetryPayload(null);
                 setRetryAudioPayload(null);
               }}
               aria-label="Dismiss notice"
@@ -2843,7 +2863,15 @@ export function App(): React.ReactElement {
                     <div className="flex items-center gap-2 pt-1">
                       <button
                         type="button"
-                        onClick={() => speakText(turn.translatedText, turn.targetLocale, true)}
+                        onClick={() =>
+                          speakText(
+                            turn.translatedText,
+                            turn.targetLocale,
+                            true,
+                            turn.detectedVoiceGender,
+                            settings.ttsRate
+                          )
+                        }
                         className="h-8 inline-flex items-center gap-1 rounded-lg vb-card px-2.5 text-xs font-semibold cursor-pointer"
                       >
                         <Volume2 className="w-3.5 h-3.5 text-teal-400" />

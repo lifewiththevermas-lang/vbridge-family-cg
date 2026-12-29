@@ -47,11 +47,12 @@ function accentDisplayName(accent: string): string {
   }
 }
 
-function sanitizeMimeType(mime?: string): string {
+function sanitizeMimeType(mime?: string): string | null {
   if (!mime || typeof mime !== 'string') return 'audio/webm';
   const clean = mime.split(';')[0].trim().toLowerCase();
+  if (!clean) return 'audio/webm';
   if (clean.startsWith('audio/')) return clean;
-  return 'audio/webm';
+  return null;
 }
 
 function redactSecrets(raw: string): string {
@@ -153,6 +154,13 @@ export default async function handler(
   }
 
   const mimeType = sanitizeMimeType(body.mimeType);
+  if (!mimeType) {
+    res.status(415).json({
+      error: 'Unsupported media type. Please upload an audio file.',
+      code: 'unsupported_media_type',
+    });
+    return;
+  }
   const englishLocale =
     body.englishLocale === 'en-IN' ||
     body.englishLocale === 'en-GB' ||
@@ -261,7 +269,8 @@ export default async function handler(
         break;
       } catch (err) {
         lastErr = err;
-        if (extractUpstreamStatus(err) === 404) continue;
+        const st = extractUpstreamStatus(err);
+        if (st === 404 || st === 503) continue;
         throw err;
       }
     }
@@ -313,16 +322,30 @@ export default async function handler(
     const detectedSourceLocale = parsed.detectedSourceLocale || fallbackSource;
     const resolvedTargetLocale = parsed.resolvedTargetLocale || fallbackTarget;
 
+    if (transcript && !translatedText) {
+      console.error(
+        `[translate-audio] failed model=${lastModel} status=502 uploadBytes=${uploadBytes} mime=${mimeType} latencyMs=${latencyMs} error=empty_translated_text`
+      );
+      res.status(502).json({
+        error: 'Translation unavailable, please try again.',
+        code: 'empty_response',
+        status: 502,
+      });
+      return;
+    }
+
+    const effectiveReplies = transcript ? suggestedReplies : [];
+
     console.info(
       `[translate-audio] ok model=${lastModel} uploadBytes=${uploadBytes} mime=${mimeType} latencyMs=${latencyMs} dir=${direction}`
     );
 
     res.status(200).json({
       transcript,
-      translatedText: translatedText || transcript,
+      translatedText,
       detectedSourceLocale,
       resolvedTargetLocale,
-      suggestedReplies,
+      suggestedReplies: effectiveReplies,
       detectedVoiceGender: parsed.detectedVoiceGender ?? 'unknown',
       latencyMs,
       uploadBytes,

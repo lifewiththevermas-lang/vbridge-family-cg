@@ -309,7 +309,8 @@ export default async function handler(
           return;
         } catch (streamErr) {
           lastStreamErr = streamErr;
-          if (extractUpstreamStatus(streamErr) === 404) {
+          const st = extractUpstreamStatus(streamErr);
+          if (st === 404 || st === 503) {
             continue;
           }
           break;
@@ -380,7 +381,8 @@ export default async function handler(
         break;
       } catch (err) {
         lastErr = err;
-        if (extractUpstreamStatus(err) === 404) continue;
+        const st = extractUpstreamStatus(err);
+        if (st === 404 || st === 503) continue;
         throw err;
       }
     }
