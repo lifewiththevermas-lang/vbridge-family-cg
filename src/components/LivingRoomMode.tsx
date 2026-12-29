@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Copy,
   Loader2,
@@ -7,8 +8,10 @@ import {
   Pencil,
   RotateCw,
   Send,
+  ShieldCheck,
   Square,
   Trash2,
+  Undo2,
   Users,
   Volume2,
   VolumeX,
@@ -105,6 +108,15 @@ interface LivingRoomModeProps {
   onReplayTurn: (turn: TranscriptTurn) => void;
   onStopAudio: () => void;
   onClearRoom: () => void;
+  onReassignTurn: (turnId: string, seatId: RoomSeatId) => void;
+  onRestoreTurnSpeaker: (
+    turnId: string,
+    snapshot: { groupSpeaker?: string; speakerLabel?: string; overlap?: boolean }
+  ) => void;
+  voiceHintsEnabled: boolean;
+  voiceHintCount: number;
+  onToggleVoiceHints: () => void;
+  onForgetVoiceData: () => void;
 }
 
 export const LivingRoomMode: React.FC<LivingRoomModeProps> = ({
@@ -128,6 +140,12 @@ export const LivingRoomMode: React.FC<LivingRoomModeProps> = ({
   onReplayTurn,
   onStopAudio,
   onClearRoom,
+  onReassignTurn,
+  onRestoreTurnSpeaker,
+  voiceHintsEnabled,
+  voiceHintCount,
+  onToggleVoiceHints,
+  onForgetVoiceData,
 }) => {
   const { lang: uiLang, t } = useLanguage();
   const isHi = uiLang === 'hi';
@@ -138,6 +156,16 @@ export const LivingRoomMode: React.FC<LivingRoomModeProps> = ({
   const [flippedTurnIds, setFlippedTurnIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [roomInput, setRoomInput] = useState('');
+  const [reassigningTurnId, setReassigningTurnId] = useState<string | null>(null);
+  const [lastUndo, setLastUndo] = useState<{
+    turnId: string;
+    prevSeatId?: string;
+    prevLabel?: string;
+    prevOverlap?: boolean;
+  } | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [voiceClearedFlash, setVoiceClearedFlash] = useState(false);
+  const voiceFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const activeSeat = seats.find((s) => s.id === activeSeatId) ?? seats[0];
   const isListening = pipelineStage === 'listening' || isListeningAny;
@@ -147,6 +175,13 @@ export const LivingRoomMode: React.FC<LivingRoomModeProps> = ({
     feedEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [turns.length]);
 
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+      if (voiceFlashTimerRef.current) clearTimeout(voiceFlashTimerRef.current);
+    };
+  }, []);
+
   const startRename = (seat: RoomSeat) => {
     setEditingSeatId(seat.id);
     setRenameDraft(seat.name);
@@ -154,13 +189,48 @@ export const LivingRoomMode: React.FC<LivingRoomModeProps> = ({
 
   const commitRename = () => {
     if (editingSeatId) {
-      const cleaned = renameDraft.trim().slice(0, 18);
+      const cleaned = renameDraft.trim().slice(0, 24);
       if (cleaned) {
         onRenameSeat(editingSeatId, cleaned);
       }
     }
     setEditingSeatId(null);
     setRenameDraft('');
+  };
+
+  const handleQuickReassign = (turn: TranscriptTurn, targetSeatId: RoomSeatId) => {
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    setLastUndo({
+      turnId: turn.id,
+      prevSeatId: turn.groupSpeaker,
+      prevLabel: turn.speakerLabel,
+      prevOverlap: turn.overlap,
+    });
+    undoTimerRef.current = setTimeout(() => {
+      setLastUndo((prev) => (prev?.turnId === turn.id ? null : prev));
+    }, 6500);
+    onReassignTurn(turn.id, targetSeatId);
+    setReassigningTurnId(null);
+  };
+
+  const handleUndoReassign = (turnId: string) => {
+    if (!lastUndo || lastUndo.turnId !== turnId) return;
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    onRestoreTurnSpeaker(turnId, {
+      groupSpeaker: lastUndo.prevSeatId,
+      speakerLabel: lastUndo.prevLabel,
+      overlap: lastUndo.prevOverlap,
+    });
+    setLastUndo(null);
+  };
+
+  const handleForgetClick = () => {
+    onForgetVoiceData();
+    setVoiceClearedFlash(true);
+    if (voiceFlashTimerRef.current) clearTimeout(voiceFlashTimerRef.current);
+    voiceFlashTimerRef.current = setTimeout(() => {
+      setVoiceClearedFlash(false);
+    }, 2600);
   };
 
   const toggleFlip = (turnId: string) => {
@@ -261,7 +331,7 @@ export const LivingRoomMode: React.FC<LivingRoomModeProps> = ({
             <input
               type="text"
               autoFocus
-              maxLength={18}
+              maxLength={24}
               value={renameDraft}
               onChange={(e) => setRenameDraft(e.target.value)}
               onKeyDown={(e) => {
@@ -270,7 +340,11 @@ export const LivingRoomMode: React.FC<LivingRoomModeProps> = ({
                   setRenameDraft('');
                 }
               }}
-              placeholder={isHi ? 'नाम लिखें (जैसे दादी, नानी)...' : 'Seat name (e.g. Dadi, Nana)...'}
+              placeholder={
+                isHi
+                  ? 'नाम लिखें (जैसे ईशा की मम्मी, दादाजी, नानाजी, पापा)...'
+                  : "Name (e.g. Isha's Mummy, Dadaji, Nanaji, Papa)..."
+              }
               aria-label={isHi ? 'वक्ता का नाम बदलें' : 'Rename speaker seat'}
               className="flex-1 min-w-0 h-8 rounded-lg vb-subtle px-2.5 text-base sm:text-xs font-semibold outline-none focus:border-teal-400"
             />
@@ -328,6 +402,65 @@ export const LivingRoomMode: React.FC<LivingRoomModeProps> = ({
             </button>
           </div>
         )}
+
+        {/* Zero-Enrollment Elder Privacy Row (Opt-in ephemeral local voice hints only) */}
+        <div className="flex items-center justify-between gap-1.5 pt-0.5 text-[10px] min-w-0 flex-wrap">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <ShieldCheck className="w-3 h-3 text-emerald-400 shrink-0" />
+            <button
+              type="button"
+              role="switch"
+              aria-checked={voiceHintsEnabled}
+              onClick={onToggleVoiceHints}
+              className={`h-5 px-2 rounded-md border font-bold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                isHi ? 'font-devanagari leading-relaxed' : ''
+              } ${
+                voiceHintsEnabled
+                  ? 'bg-indigo-500/20 text-indigo-300 border-indigo-400/45'
+                  : 'vb-subtle vb-text-muted border-transparent hover:border-slate-500'
+              }`}
+              title={
+                isHi
+                  ? 'वैकल्पिक: केवल इस सत्र के लिए अस्थायी आवाज़ संकेत (कोई डेटा सेव नहीं)'
+                  : 'Optional: temporary voice hints for this session only (never saved)'
+              }
+            >
+              <span>
+                {voiceHintsEnabled
+                  ? isHi
+                    ? 'आवाज़ संकेत: चालू (सिर्फ़ अभी)'
+                    : 'Voice hints: On (this session)'
+                  : isHi
+                    ? 'बिना वॉइस सेव • संकेत बंद'
+                    : 'Zero-enrollment • Voice hints off'}
+              </span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {voiceClearedFlash && (
+              <span
+                className={`text-emerald-400 font-bold ${
+                  isHi ? 'font-devanagari leading-relaxed' : ''
+                }`}
+              >
+                {isHi ? 'आवाज़ डेटा मिटाया गया' : 'Voice data cleared'}
+              </span>
+            )}
+            {(voiceHintsEnabled || voiceHintCount > 0) && (
+              <button
+                type="button"
+                onClick={handleForgetClick}
+                className={`h-5 px-2 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-400/40 font-bold inline-flex items-center gap-1 cursor-pointer ${
+                  isHi ? 'font-devanagari leading-relaxed' : ''
+                }`}
+              >
+                <Trash2 className="w-2.5 h-2.5" />
+                <span>{isHi ? 'आवाज़ डेटा मिटाएँ' : 'Forget voice data'}</span>
+              </button>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* =================================================================
@@ -365,15 +498,17 @@ export const LivingRoomMode: React.FC<LivingRoomModeProps> = ({
               turn.speakerLabel ||
               seats.find((s) => s.id === turn.groupSpeaker)?.name ||
               (turn.speaker === 'en' ? 'EN-AU' : 'हिंदी/CG');
+            const showReassignChips = Boolean(turn.overlap) || reassigningTurnId === turn.id;
+            const canUndoThisTurn = lastUndo?.turnId === turn.id;
             return (
               <article
                 key={turn.id}
-                className={`vb-subtle rounded-xl p-2.5 border-l-4 space-y-1.5 ${seatBorderClasses(
-                  accent
-                )}`}
+                className={`vb-subtle rounded-xl p-2.5 border-l-4 space-y-1.5 ${
+                  turn.overlap ? 'border-l-amber-400 ring-1 ring-amber-400/35' : seatBorderClasses(accent)
+                }`}
               >
                 <div className="flex items-center justify-between gap-2 text-[10px] tabular-nums">
-                  <div className="flex items-center gap-1.5 min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                     <span
                       className={`inline-flex items-center px-2 py-0.5 rounded-full font-extrabold border truncate ${
                         DEVANAGARI_RE.test(seatLabel) ? 'font-devanagari leading-relaxed' : ''
@@ -381,6 +516,21 @@ export const LivingRoomMode: React.FC<LivingRoomModeProps> = ({
                     >
                       {seatLabel}
                     </span>
+                    {turn.overlap && (
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-extrabold border bg-amber-500/20 text-amber-300 border-amber-400/50 shrink-0 ${
+                          isHi ? 'font-devanagari leading-relaxed' : ''
+                        }`}
+                        title={
+                          isHi
+                            ? 'एक साथ कई आवाज़ें सुनी गईं — सही वक्ता चुनें'
+                            : 'Multiple voices overlapped — tap who spoke below'
+                        }
+                      >
+                        <AlertTriangle className="w-2.5 h-2.5" />
+                        <span>{isHi ? 'एक साथ आवाज़' : 'Overlap'}</span>
+                      </span>
+                    )}
                     <span className="vb-text-muted font-semibold truncate">
                       {turn.sourceLocale} → {turn.targetLocale}
                     </span>
@@ -450,7 +600,67 @@ export const LivingRoomMode: React.FC<LivingRoomModeProps> = ({
                     <RotateCw className="w-3 h-3" />
                     <span>{flipped ? t.oneToOne.unflip : t.oneToOne.flip180}</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setReassigningTurnId((prev) => (prev === turn.id ? null : turn.id))
+                    }
+                    aria-expanded={showReassignChips}
+                    className={`h-7 px-2 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 border cursor-pointer ${
+                      DEVANAGARI_RE.test(seatLabel) || isHi ? 'font-devanagari leading-relaxed' : ''
+                    } ${
+                      showReassignChips
+                        ? 'bg-indigo-500/20 text-indigo-200 border-indigo-400/50'
+                        : 'vb-card vb-text-secondary hover:border-indigo-400 border-transparent'
+                    }`}
+                  >
+                    <span>{isHi ? `${seatLabel} नहीं?` : `Not ${seatLabel}?`}</span>
+                  </button>
+                  {canUndoThisTurn && (
+                    <button
+                      type="button"
+                      onClick={() => handleUndoReassign(turn.id)}
+                      className={`h-7 px-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/50 text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer ${
+                        isHi ? 'font-devanagari leading-relaxed' : ''
+                      }`}
+                    >
+                      <Undo2 className="w-3 h-3" />
+                      <span>{isHi ? 'वापस करें' : 'Undo'}</span>
+                    </button>
+                  )}
                 </div>
+
+                {/* 1-Tap Inline Speaker Re-assignment Chips */}
+                {showReassignChips && (
+                  <div
+                    role="group"
+                    aria-label={isHi ? 'वक्ता बदलें' : 'Reassign speaker'}
+                    className="flex items-center gap-1 pt-1 flex-wrap border-t border-slate-700/40"
+                  >
+                    <span
+                      className={`text-[10px] font-semibold vb-text-muted mr-0.5 ${
+                        isHi ? 'font-devanagari leading-relaxed' : ''
+                      }`}
+                    >
+                      {isHi ? 'किसने बोला?' : 'Who spoke?'}
+                    </span>
+                    {seats.map((seat) => {
+                      const isCurrent = turn.groupSpeaker === seat.id && !turn.overlap;
+                      return (
+                        <button
+                          key={seat.id}
+                          type="button"
+                          onClick={() => handleQuickReassign(turn, seat.id)}
+                          className={`h-6 px-2 rounded-full text-[10.5px] font-extrabold border cursor-pointer transition-colors ${
+                            DEVANAGARI_RE.test(seat.name) ? 'font-devanagari leading-relaxed' : ''
+                          } ${seatPillClasses(seat.accent, isCurrent)}`}
+                        >
+                          {seat.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </article>
             );
           })

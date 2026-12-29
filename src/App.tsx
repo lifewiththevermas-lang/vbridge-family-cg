@@ -277,6 +277,9 @@ export function App(): React.ReactElement {
   const [customSeatNames, setCustomSeatNames] = useState<Partial<Record<RoomSeatId, string>>>({});
   const [activeRoomSeatId, setActiveRoomSeatId] = useState<RoomSeatId>('grandma');
   const [roomTurns, setRoomTurns] = useState<TranscriptTurn[]>([]);
+  // Strictly ephemeral, opt-in local voice hints (in-memory only — NEVER persisted across sessions)
+  const [roomVoiceHintsEnabled, setRoomVoiceHintsEnabled] = useState<boolean>(false);
+  const [roomVoiceHints, setRoomVoiceHints] = useState<Partial<Record<RoomSeatId, number>>>({});
 
   const roomSeats: RoomSeat[] = useMemo(
     () =>
@@ -353,6 +356,11 @@ export function App(): React.ReactElement {
     blob: Blob;
     direction: 'auto' | 'en_to_hi' | 'hi_to_en';
     englishLocale: EnglishLocale;
+    roomCapture?: {
+      overlapDetected: boolean;
+      dominantVoice: boolean;
+      medianCentroidHz: number | null;
+    };
   } | null>(null);
 
   const resolvedEnglishLocale: EnglishLocale = useMemo(
@@ -380,6 +388,8 @@ export function App(): React.ReactElement {
     appMode,
     activeRoomSeatId,
     roomSeats,
+    roomVoiceHintsEnabled,
+    roomVoiceHints,
     autoTranslateCaller,
     phoneDirection,
     currentUser,
@@ -393,6 +403,8 @@ export function App(): React.ReactElement {
     appMode,
     activeRoomSeatId,
     roomSeats,
+    roomVoiceHintsEnabled,
+    roomVoiceHints,
     autoTranslateCaller,
     phoneDirection,
     currentUser,
@@ -1278,6 +1290,11 @@ export function App(): React.ReactElement {
     params: {
       direction: 'auto' | 'en_to_hi' | 'hi_to_en';
       englishLocale: EnglishLocale;
+      roomCapture?: {
+        overlapDetected: boolean;
+        dominantVoice: boolean;
+        medianCentroidHz: number | null;
+      };
     }
   ) => {
     const cur = stateRef.current;
@@ -1309,7 +1326,35 @@ export function App(): React.ReactElement {
         effectiveGender
       );
 
-      const activeRoomSeat = cur.roomSeats.find((s) => s.id === cur.activeRoomSeatId);
+      // Room-only decisive speaker assignment & optional ephemeral voice hint matching
+      let assignedRoomSeatId: RoomSeatId = cur.activeRoomSeatId;
+      const roomOverlap =
+        cur.appMode === 'living_room' && Boolean(params.roomCapture?.overlapDetected);
+
+      if (
+        cur.appMode === 'living_room' &&
+        !roomOverlap &&
+        cur.roomVoiceHintsEnabled &&
+        params.roomCapture?.medianCentroidHz != null
+      ) {
+        const hz = params.roomCapture.medianCentroidHz;
+        const hintEntries = Object.entries(cur.roomVoiceHints) as Array<[RoomSeatId, number]>;
+        if (hintEntries.length >= 2) {
+          const ranked = hintEntries
+            .map(([id, refHz]) => ({ id, diff: Math.abs(refHz - hz) }))
+            .sort((a, b) => a.diff - b.diff);
+          if (ranked[0].diff < 260 && ranked[1].diff - ranked[0].diff >= 120) {
+            assignedRoomSeatId = ranked[0].id;
+          }
+        }
+        setRoomVoiceHints((prev) => {
+          const existing = prev[assignedRoomSeatId];
+          const nextHz = existing ? Math.round(existing * 0.7 + hz * 0.3) : hz;
+          return { ...prev, [assignedRoomSeatId]: nextHz };
+        });
+      }
+
+      const activeRoomSeat = cur.roomSeats.find((s) => s.id === assignedRoomSeatId);
 
       const turn: TranscriptTurn = {
         id: `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1327,8 +1372,9 @@ export function App(): React.ReactElement {
         spokenVoiceGender: voiceSelection.matchedGender,
         spokenVoiceName: voiceSelection.voice?.name,
         spokenRate: cur.settings.ttsRate,
-        groupSpeaker: cur.appMode === 'living_room' ? cur.activeRoomSeatId : undefined,
+        groupSpeaker: cur.appMode === 'living_room' ? assignedRoomSeatId : undefined,
         speakerLabel: cur.appMode === 'living_room' ? activeRoomSeat?.name : undefined,
+        overlap: roomOverlap || undefined,
       };
 
       chunkerRef.current?.recordContextTurn({
@@ -1429,9 +1475,33 @@ export function App(): React.ReactElement {
       return;
     }
 
+    // Room-only decisive energy/onset gate: ignore faint background chatter without a dominant speaker
+    if (cur.appMode === 'living_room' && !rec.hadVoice && !rec.dominantVoice) {
+      setRetryAudioPayload(null);
+      setPipelineStage('ready');
+      setStatus('idle');
+      setNotice({
+        kind: 'api_error',
+        title: 'Only background chatter heard',
+        message:
+          uiLang === 'hi'
+            ? 'सिर्फ़ हल्का शोर सुनाई दिया — कृपया थोड़ा स्पष्ट बोलें।'
+            : 'Only faint background chatter heard — please speak a bit closer to the phone.',
+      });
+      return;
+    }
+
     await submitOneToOneAudioBlob(rec.blob, {
       direction: dir,
       englishLocale: cur.resolvedEnglishLocale,
+      roomCapture:
+        cur.appMode === 'living_room'
+          ? {
+              overlapDetected: rec.overlapDetected,
+              dominantVoice: rec.dominantVoice,
+              medianCentroidHz: rec.medianCentroidHz,
+            }
+          : undefined,
     });
   };
 
@@ -1614,6 +1684,73 @@ export function App(): React.ReactElement {
     }
   };
 
+  const handleReassignRoomTurn = (turnId: string, seatId: RoomSeatId) => {
+    const targetSeat = roomSeats.find((s) => s.id === seatId);
+    const nextLabel = targetSeat?.name;
+    setRoomTurns((prev) =>
+      prev.map((turn) =>
+        turn.id === turnId
+          ? { ...turn, groupSpeaker: seatId, speakerLabel: nextLabel, overlap: false }
+          : turn
+      )
+    );
+    setTurns((prev) => {
+      const next = prev.map((turn) =>
+        turn.id === turnId
+          ? { ...turn, groupSpeaker: seatId, speakerLabel: nextLabel, overlap: false }
+          : turn
+      );
+      persistHistory(next);
+      return next;
+    });
+  };
+
+  const handleRestoreRoomTurnSpeaker = (
+    turnId: string,
+    snapshot: { groupSpeaker?: string; speakerLabel?: string; overlap?: boolean }
+  ) => {
+    setRoomTurns((prev) =>
+      prev.map((turn) =>
+        turn.id === turnId
+          ? {
+              ...turn,
+              groupSpeaker: snapshot.groupSpeaker,
+              speakerLabel: snapshot.speakerLabel,
+              overlap: snapshot.overlap,
+            }
+          : turn
+      )
+    );
+    setTurns((prev) => {
+      const next = prev.map((turn) =>
+        turn.id === turnId
+          ? {
+              ...turn,
+              groupSpeaker: snapshot.groupSpeaker,
+              speakerLabel: snapshot.speakerLabel,
+              overlap: snapshot.overlap,
+            }
+          : turn
+      );
+      persistHistory(next);
+      return next;
+    });
+  };
+
+  const handleToggleRoomVoiceHints = () => {
+    setRoomVoiceHintsEnabled((prev) => {
+      if (prev) {
+        setRoomVoiceHints({});
+      }
+      return !prev;
+    });
+  };
+
+  const handleForgetRoomVoiceData = () => {
+    setRoomVoiceHints({});
+    setRoomVoiceHintsEnabled(false);
+  };
+
   const wipeSessionWorkspace = (nextUser: AuthUser | null) => {
     resetActiveCapture();
     chunkerRef.current?.reset(true);
@@ -1621,6 +1758,8 @@ export function App(): React.ReactElement {
     setActiveOutputBySubMode({ chat: null, phone: null });
     setPhoneTurns([]);
     setRoomTurns([]);
+    setRoomVoiceHints({});
+    setRoomVoiceHintsEnabled(false);
     setAudioResult(null);
     setAudioError(null);
     setTypedInput('');
@@ -1999,6 +2138,7 @@ export function App(): React.ReactElement {
                       void submitOneToOneAudioBlob(audio.blob, {
                         direction: audio.direction,
                         englishLocale: audio.englishLocale,
+                        roomCapture: audio.roomCapture,
                       });
                       return;
                     }
@@ -2147,6 +2287,12 @@ export function App(): React.ReactElement {
             }
             onStopAudio={handleStopAudio}
             onClearRoom={() => setRoomTurns([])}
+            onReassignTurn={handleReassignRoomTurn}
+            onRestoreTurnSpeaker={handleRestoreRoomTurnSpeaker}
+            voiceHintsEnabled={roomVoiceHintsEnabled}
+            voiceHintCount={Object.keys(roomVoiceHints).length}
+            onToggleVoiceHints={handleToggleRoomVoiceHints}
+            onForgetVoiceData={handleForgetRoomVoiceData}
           />
         ) : showBufferOverlay ? (
           /* 1:1 MODE — ACTIVE LISTEN-FIRST BUFFER STAGE */

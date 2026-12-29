@@ -11,6 +11,12 @@ export interface LiveMicRecordingResult {
   mimeType: string;
   durationMs: number;
   hadVoice: boolean;
+  /** True when a decisive dominant voice exceeded the adaptive noise floor */
+  dominantVoice: boolean;
+  /** True when competing mid-utterance voice onsets / spectral collisions were detected */
+  overlapDetected: boolean;
+  /** Coarse ephemeral vocal brightness estimate (Hz) for optional in-memory Room hinting only */
+  medianCentroidHz: number | null;
 }
 
 export interface LiveMicRecorderCallbacks {
@@ -56,6 +62,14 @@ export class LiveMicRecorder {
   private silenceStartAt: number | null = null;
   private autoSilenceFired = false;
   private autoSendOnSilenceMs: number | null = null;
+  private startToken = 0;
+  // Lightweight Web Audio energy/onset gating & overlap tracking (ephemeral per capture)
+  private noiseFloor = 0.015;
+  private dominantVoice = false;
+  private overlapScore = 0;
+  private prevRms = 0;
+  private prevCentroidHz: number | null = null;
+  private centroidSamples: number[] = [];
 
   constructor(callbacks: LiveMicRecorderCallbacks) {
     this.callbacks = callbacks;
@@ -94,6 +108,13 @@ export class LiveMicRecorder {
     this.voiceDetectedMs = 0;
     this.silenceStartAt = null;
     this.autoSilenceFired = false;
+    this.noiseFloor = 0.015;
+    this.dominantVoice = false;
+    this.overlapScore = 0;
+    this.prevRms = 0;
+    this.prevCentroidHz = null;
+    this.centroidSamples = [];
+    const myToken = ++this.startToken;
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -104,6 +125,17 @@ export class LiveMicRecorder {
           autoGainControl: true,
         },
       });
+      // If cancel() or another start() ran while awaiting mic permission, release tracks immediately
+      if (myToken !== this.startToken) {
+        for (const track of stream.getTracks()) {
+          try {
+            track.stop();
+          } catch {
+            // ignore
+          }
+        }
+        return false;
+      }
       this.stream = stream;
 
       const preferred = pickSupportedAudioMimeType();
@@ -170,6 +202,8 @@ export class LiveMicRecorder {
       this.analyser = analyser;
 
       const timeData = new Uint8Array(analyser.fftSize);
+      const freqData = new Uint8Array(analyser.frequencyBinCount);
+      const binHz = ctx.sampleRate / analyser.fftSize;
       const POLL_MS = 65;
 
       this.meterTimer = setInterval(() => {
@@ -185,13 +219,52 @@ export class LiveMicRecorder {
         const normalized = Math.min(1, rms * 4.2);
         this.callbacks.onLevel(normalized);
 
+        // Adaptive ambient noise floor so faint background chatter never wins over a decisive voice
+        if (rms < this.noiseFloor * 1.6) {
+          this.noiseFloor = this.noiseFloor * 0.92 + rms * 0.08;
+        }
+        const speechThreshold = Math.max(0.028, Math.min(0.09, this.noiseFloor * 2.3));
+        const dominantThreshold = Math.max(0.045, Math.min(0.14, this.noiseFloor * 3.1));
+
         const now = Date.now();
-        if (rms >= 0.028) {
+        if (rms >= speechThreshold) {
           this.voiceDetectedMs += POLL_MS;
           if (this.voiceDetectedMs >= 195) {
             this.hadVoice = true;
           }
+          if (rms >= dominantThreshold && this.voiceDetectedMs >= 195) {
+            this.dominantVoice = true;
+          }
           this.silenceStartAt = null;
+
+          // Lightweight vocal-band spectral centroid & mid-utterance collision detection
+          this.analyser.getByteFrequencyData(freqData);
+          const minBin = Math.max(1, Math.floor(120 / binHz));
+          const maxBin = Math.min(freqData.length - 1, Math.ceil(3400 / binHz));
+          let weightedSum = 0;
+          let magSum = 0;
+          for (let b = minBin; b <= maxBin; b++) {
+            const m = freqData[b];
+            weightedSum += b * binHz * m;
+            magSum += m;
+          }
+          if (magSum > 180) {
+            const centroidHz = weightedSum / magSum;
+            if (this.centroidSamples.length < 160) {
+              this.centroidSamples.push(centroidHz);
+            }
+            // Detect abrupt competing voice onset while already speaking (strong energy surge + spectral jump)
+            if (
+              this.hadVoice &&
+              this.prevRms >= speechThreshold &&
+              this.prevCentroidHz !== null &&
+              rms > this.prevRms * 1.55 &&
+              Math.abs(centroidHz - this.prevCentroidHz) > 420
+            ) {
+              this.overlapScore += 1;
+            }
+            this.prevCentroidHz = centroidHz;
+          }
         } else if (
           this.autoSendOnSilenceMs &&
           this.hadVoice &&
@@ -205,6 +278,7 @@ export class LiveMicRecorder {
             this.callbacks.onAutoSilence?.();
           }
         }
+        this.prevRms = rms;
       }, POLL_MS);
     } catch {
       // If AudioContext fails (e.g. restricted headless browser), MediaRecorder still works
@@ -220,6 +294,13 @@ export class LiveMicRecorder {
     const recorder = this.recorder;
     const durationMs = Math.max(0, Date.now() - this.startedAt);
     const hadVoice = this.hadVoice;
+    const dominantVoice = this.dominantVoice;
+    const overlapDetected = this.overlapScore >= 2;
+    const sortedCentroids = [...this.centroidSamples].sort((a, b) => a - b);
+    const medianCentroidHz =
+      sortedCentroids.length >= 3
+        ? Math.round(sortedCentroids[Math.floor(sortedCentroids.length / 2)])
+        : null;
     const fallbackMime = this.mimeType;
 
     this.active = false;
@@ -231,7 +312,15 @@ export class LiveMicRecorder {
       this.chunks = [];
       this.cleanupHardware();
       if (!blob || blob.size === 0) return null;
-      return { blob, mimeType: blob.type || fallbackMime, durationMs, hadVoice };
+      return {
+        blob,
+        mimeType: blob.type || fallbackMime,
+        durationMs,
+        hadVoice,
+        dominantVoice,
+        overlapDetected,
+        medianCentroidHz,
+      };
     }
 
     return new Promise<LiveMicRecordingResult | null>((resolve) => {
@@ -247,7 +336,15 @@ export class LiveMicRecorder {
           resolve(null);
           return;
         }
-        resolve({ blob, mimeType: finalMime, durationMs, hadVoice });
+        resolve({
+          blob,
+          mimeType: finalMime,
+          durationMs,
+          hadVoice,
+          dominantVoice,
+          overlapDetected,
+          medianCentroidHz,
+        });
       };
 
       const safety = setTimeout(finish, 900);
@@ -266,8 +363,10 @@ export class LiveMicRecorder {
   }
 
   cancel(): void {
+    this.startToken += 1;
     this.active = false;
     this.chunks = [];
+    this.centroidSamples = [];
     this.stopMeter();
     if (this.recorder && this.recorder.state !== 'inactive') {
       try {
