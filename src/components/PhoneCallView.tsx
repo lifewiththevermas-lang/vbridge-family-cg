@@ -543,7 +543,7 @@ export const PhoneCallView: React.FC<PhoneCallViewProps> = ({
         {audioResult && (
           <div className="vb-subtle rounded-2xl p-3 space-y-2.5 border border-emerald-500/35">
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/50 px-2 py-0.5 font-bold">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/50 px-2 py-0.5 font-bold tabular-nums">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                 Audio • {audioResult.latencyMs}ms
               </span>
@@ -551,7 +551,7 @@ export const PhoneCallView: React.FC<PhoneCallViewProps> = ({
             </div>
 
             <div className="space-y-1">
-              <div className="text-[10px] font-bold uppercase tracking-wider vb-text-muted">
+              <div className="text-[10px] font-bold uppercase tracking-wider vb-text-muted font-devanagari leading-relaxed">
                 {DEVANAGARI_RE.test(audioResult.translatedText) ? 'हिंदी / CG' : `English (${englishLocale})`}
               </div>
               <p

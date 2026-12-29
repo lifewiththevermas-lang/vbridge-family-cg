@@ -382,8 +382,8 @@ export const LivingRoomMode: React.FC<LivingRoomModeProps> = ({
                     type="button"
                     aria-pressed={active}
                     onClick={() => onSelectSeat(seat.id)}
-                    className={`h-8 px-1.5 rounded-lg text-[11px] font-extrabold border truncate cursor-pointer ${
-                      DEVANAGARI_RE.test(seat.name) ? 'font-devanagari leading-relaxed' : ''
+                    className={`h-8 px-1.5 rounded-lg text-[11px] font-extrabold border truncate leading-relaxed cursor-pointer ${
+                      DEVANAGARI_RE.test(seat.name) ? 'font-devanagari' : ''
                     } ${seatPillClasses(seat.accent, active)}`}
                   >
                     {seat.name}

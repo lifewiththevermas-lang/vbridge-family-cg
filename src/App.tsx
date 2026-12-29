@@ -2966,15 +2966,15 @@ export function App(): React.ReactElement {
           role="dialog"
           aria-modal="true"
           aria-label="Quick phrases sheet"
-          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-50 bg-slate-950/75 sm:backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setOpenSheet('none');
           }}
         >
           <div className="vb-card w-full sm:max-w-lg max-h-[80dvh] rounded-t-3xl sm:rounded-3xl p-4 flex flex-col gap-3 shadow-2xl border border-slate-600/60">
             <div className="flex items-center justify-between gap-2 shrink-0">
-              <div className="flex items-center gap-2 font-extrabold text-sm">
-                <BookOpen className="w-4 h-4 text-amber-400" />
+              <div className="flex items-center gap-2 font-extrabold text-sm font-devanagari leading-relaxed">
+                <BookOpen className="w-4 h-4 text-amber-400 shrink-0" />
                 {t.oneToOne.phrasesTitle} (हिंदी / CG)
               </div>
               <button
@@ -3037,14 +3037,14 @@ export function App(): React.ReactElement {
           role="dialog"
           aria-modal="true"
           aria-label="Translation history sheet"
-          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-50 bg-slate-950/75 sm:backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setOpenSheet('none');
           }}
         >
           <div className="vb-card w-full sm:max-w-lg max-h-[80dvh] rounded-t-3xl sm:rounded-3xl p-4 flex flex-col gap-3 shadow-2xl border border-slate-600/60">
             <div className="flex items-center justify-between gap-2 shrink-0">
-              <div className="flex items-center gap-2 font-extrabold text-sm">
+              <div className="flex items-center gap-2 font-extrabold text-sm tabular-nums">
                 <History className="w-4 h-4 text-teal-400" />
                 History ({turns.length})
               </div>
@@ -3163,7 +3163,7 @@ export function App(): React.ReactElement {
           role="dialog"
           aria-modal="true"
           aria-label="VBridge settings"
-          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-50 bg-slate-950/80 sm:backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setSettingsOpen(false);
           }}
